@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AliSync Importer</string>
+    <string name="settings_title">WooCommerce Connection</string>
+    <string name="import_draft">Import Draft</string>
+    <string name="importing">Importing...</string>
+</resources>

@@ -1,0 +1,273 @@
+package com.alisync.importer
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.ImageButton
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var webView: WebView
+    private lateinit var txtTitle: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var fabImport: ExtendedFloatingActionButton
+    private lateinit var statusCard: MaterialCardView
+    private lateinit var txtStatus: TextView
+    private lateinit var btnOpenDraft: MaterialButton
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val captureArmed = AtomicBoolean(false)
+    private var isImporting = false
+    private var lastEditUrl = ""
+
+    private val productRegex = Regex("^/(?:item|i)/\\d{6,20}", RegexOption.IGNORE_CASE)
+    private val aliHostRegex = Regex("(^|\\.)aliexpress\\.(com|us|ru|fr|es|it|de|nl|pl|pt|com\\.br|co\\.kr|co\\.jp)$", RegexOption.IGNORE_CASE)
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        prefs = Prefs(this)
+        webView = findViewById(R.id.webView)
+        txtTitle = findViewById(R.id.txtTitle)
+        progressBar = findViewById(R.id.progressBar)
+        fabImport = findViewById(R.id.fabImport)
+        statusCard = findViewById(R.id.statusCard)
+        txtStatus = findViewById(R.id.txtStatus)
+        btnOpenDraft = findViewById(R.id.btnOpenDraft)
+
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener {
+            if (webView.canGoBack()) webView.goBack() else finish()
+        }
+        findViewById<ImageButton>(R.id.btnRefresh).setOnClickListener { webView.reload() }
+        findViewById<ImageButton>(R.id.btnSettings).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+        findViewById<MaterialButton>(R.id.btnDismissStatus).setOnClickListener {
+            statusCard.visibility = View.GONE
+        }
+        btnOpenDraft.setOnClickListener {
+            if (lastEditUrl.startsWith("https://", ignoreCase = true)) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(lastEditUrl)))
+            }
+        }
+        fabImport.setOnClickListener { onImportClicked() }
+
+        setupWebView()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView.canGoBack()) webView.goBack() else finish()
+            }
+        })
+
+        if (!prefs.isConfigured()) {
+            showStatus("Tap the gear icon to enter your WordPress username & Application Password.", isError = false, editUrl = "")
+        }
+
+        webView.loadUrl("https://m.aliexpress.com/")
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            userAgentString = userAgentString.replace("; wv", "")
+        }
+
+        webView.addJavascriptInterface(Bridge(), "AndroidBridge")
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                progressBar.progress = newProgress
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                txtTitle.text = title?.takeIf { it.isNotBlank() } ?: "AliExpress"
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                if (scheme == "https" || scheme == "http") {
+                    if (scheme == "http") {
+                        view?.loadUrl(uri.buildUpon().scheme("https").build().toString())
+                        return true
+                    }
+                    return false
+                }
+                // Block non-http app schemes cleanly so AliExpress doesn't kick user out of the browser.
+                return true
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                updateFabVisibility(url)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                updateFabVisibility(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                updateFabVisibility(url)
+            }
+        }
+    }
+
+    private fun isProductUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = Uri.parse(url)
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty()
+        return aliHostRegex.containsMatchIn(host) && productRegex.containsMatchIn(path)
+    }
+
+    private fun updateFabVisibility(url: String?) {
+        runOnUiThread {
+            if (isProductUrl(url)) {
+                fabImport.visibility = View.VISIBLE
+            } else if (!isImporting) {
+                fabImport.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun onImportClicked() {
+        if (isImporting) return
+        if (!prefs.isConfigured()) {
+            showStatus("Please connect your WordPress store in Settings first.", isError = true, editUrl = "")
+            startActivity(Intent(this, SettingsActivity::class.java))
+            return
+        }
+        val currentUrl = webView.url
+        if (!isProductUrl(currentUrl)) {
+            showStatus("Open an AliExpress product page first.", isError = true, editUrl = "")
+            return
+        }
+
+        isImporting = true
+        captureArmed.set(true)
+        fabImport.isEnabled = false
+        fabImport.text = getString(R.string.importing)
+        showStatus("Reading product details, description & all variants...", isError = false, editUrl = "")
+        webView.evaluateJavascript(CaptureScript.JS, null)
+    }
+
+    private inner class Bridge {
+        @JavascriptInterface
+        fun onCaptured(rawJson: String) {
+            if (!captureArmed.compareAndSet(true, false)) return
+            val site = prefs.siteUrl
+            val user = prefs.username
+            val pass = prefs.appPassword
+            val runAi = prefs.runAiImmediately
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                showStatus("Sending all variants & images to WooCommerce Draft...", isError = false, editUrl = "")
+            }
+
+            executor.execute {
+                val client = WpClient(site, user, pass)
+                val res = client.importDraft(rawJson)
+                if (!res.ok) {
+                    finishImport(res.message, isError = true, editUrl = "")
+                    return@execute
+                }
+                if (res.duplicate || !runAi || !res.aiQueued || res.productId <= 0) {
+                    finishImport(res.message, isError = false, editUrl = res.editUrl)
+                    return@execute
+                }
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    showStatus("${res.message} Running AI rewrite...", isError = false, editUrl = res.editUrl)
+                }
+
+                val aiRes = client.triggerAi(res.productId)
+                val finalMsg = if (aiRes.ok) {
+                    "${res.message} AI rewrite done."
+                } else {
+                    "${res.message} (AI: ${aiRes.message.ifBlank { "queued" }})"
+                }
+                finishImport(finalMsg, isError = false, editUrl = res.editUrl)
+            }
+        }
+
+        @JavascriptInterface
+        fun onCaptureError(err: String) {
+            if (!captureArmed.compareAndSet(true, false)) return
+            finishImport("Could not read this product page: $err", isError = true, editUrl = "")
+        }
+    }
+
+    private fun finishImport(message: String, isError: Boolean, editUrl: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            isImporting = false
+            fabImport.isEnabled = true
+            fabImport.text = getString(R.string.import_draft)
+            updateFabVisibility(webView.url)
+            showStatus(message, isError = isError, editUrl = editUrl)
+        }
+    }
+
+    private fun showStatus(message: String, isError: Boolean, editUrl: String) {
+        txtStatus.text = message
+        txtStatus.setTextColor(
+            ContextCompat.getColor(this, if (isError) R.color.status_err else R.color.ink_primary)
+        )
+        statusCard.setCardBackgroundColor(
+            ContextCompat.getColor(this, if (isError) R.color.status_err_bg else R.color.surface_card)
+        )
+        lastEditUrl = editUrl
+        btnOpenDraft.visibility = if (editUrl.startsWith("https://", ignoreCase = true)) View.VISIBLE else View.GONE
+        statusCard.visibility = View.VISIBLE
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        webView.destroy()
+        super.onDestroy()
+    }
+}
