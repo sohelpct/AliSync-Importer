@@ -268,19 +268,38 @@ object CaptureScript {
     });
     return out;
   }
+  function promoteDescImages(html) {
+    if (!html) return "";
+    try {
+      var box = document.createElement("div");
+      box.innerHTML = html;
+      box.querySelectorAll("img").forEach(function(im) {
+        var u = im.getAttribute("data-src") || im.getAttribute("data-lazy") || im.getAttribute("data-original") || im.getAttribute("src") || "";
+        if (!u && im.getAttribute("srcset")) u = im.getAttribute("srcset").split(",")[0].trim().split(" ")[0];
+        u = normImg(u);
+        if (u) {
+          im.setAttribute("src", u);
+          im.removeAttribute("data-src");
+        }
+      });
+      return stripJunk(box.innerHTML);
+    } catch (e) {
+      return html;
+    }
+  }
   function getDescHtml() {
     var root = document.querySelector('#product-description, [data-pl="product-description"], [class*="description--product-description"], [class*="extend--content"], [class*="detail-desc-decorate-richtext"], #nav-description, [class*="pdp-description"], [class*="desc--container"]');
     var best = "";
     function check(node) {
       if (!node) return;
       if (node.shadowRoot) {
-        var sh = stripJunk(node.shadowRoot.innerHTML);
+        var sh = promoteDescImages(stripJunk(node.shadowRoot.innerHTML));
         if (sh.length > best.length && (sh.replace(/<[^>]+>/g, "").trim().length > 20 || /<img\b/i.test(sh))) best = sh;
       }
       if (node.tagName === "TEMPLATE" && node.content) {
         var tw = document.createElement("div");
         tw.appendChild(node.content.cloneNode(true));
-        var th = stripJunk(tw.innerHTML);
+        var th = promoteDescImages(stripJunk(tw.innerHTML));
         if (th.length > best.length && (th.replace(/<[^>]+>/g, "").trim().length > 20 || /<img\b/i.test(th))) best = th;
       }
     }
@@ -288,7 +307,7 @@ object CaptureScript {
       check(root);
       if (root.querySelectorAll) root.querySelectorAll("*").forEach(check);
       if (best) return best;
-      var light = stripJunk(root.innerHTML);
+      var light = promoteDescImages(stripJunk(root.innerHTML));
       if (light.replace(/<[^>]+>/g, "").trim().length > 40 || /<img\b/i.test(light)) return light;
     }
     document.querySelectorAll('[class*="extend--"], [class*="description--"], #product-description, template').forEach(function(n) {
@@ -296,6 +315,17 @@ object CaptureScript {
       if (n.querySelectorAll) n.querySelectorAll("*").forEach(check);
     });
     return best;
+  }
+  function expandCollapsedSections() {
+    try {
+      document.querySelectorAll('button, a, [role="button"]').forEach(function(el) {
+        var txt = clean(el.textContent || "");
+        if (!/^(view more|show more|see more|more specs|expand)${'$'}/i.test(txt)) return;
+        if (el.closest && el.closest('[class*="specification"], [class*="extend--"], [class*="description--"], #nav-specification, #nav-description')) {
+          try { el.click(); } catch (e) {}
+        }
+      });
+    } catch (e) {}
   }
   function capture() {
     var rp = getStructuredState();
@@ -608,22 +638,31 @@ object CaptureScript {
   }
   var initial = capture();
   var sc = document.scrollingElement || document.documentElement || document.body;
-  var h = Math.max(sc ? sc.scrollHeight : 0, 2400);
+  var h = Math.max(sc ? sc.scrollHeight : 0, 3200);
   var origY = window.scrollY || (sc ? sc.scrollTop : 0) || 0;
-  try { window.scrollTo(0, h * 0.45); } catch (e) {}
+  try { window.scrollTo(0, h * 0.35); } catch (e) {}
   setTimeout(function() {
-    var mid = capture();
-    try { window.scrollTo(0, h * 0.82); } catch (e) {}
+    expandCollapsedSections();
+    var s1 = capture();
+    h = Math.max(sc ? sc.scrollHeight : 0, h);
+    try { window.scrollTo(0, h * 0.65); } catch (e) {}
     setTimeout(function() {
-      var late = capture();
-      try { window.scrollTo(0, origY); } catch (e) {}
+      expandCollapsedSections();
+      var s2 = capture();
+      h = Math.max(sc ? sc.scrollHeight : 0, h);
+      try { window.scrollTo(0, h * 0.9); } catch (e) {}
       setTimeout(function() {
-        var finalSnap = capture();
-        var merged = merge(merge(initial, mid), merge(late, finalSnap));
-        finish(merged, slimHtml(merged));
-      }, 350);
-    }, 550);
-  }, 550);
+        expandCollapsedSections();
+        var s3 = capture();
+        try { window.scrollTo(0, origY); } catch (e) {}
+        setTimeout(function() {
+          var finalSnap = capture();
+          var merged = merge(merge(initial, s1), merge(merge(s2, s3), finalSnap));
+          finish(merged, slimHtml(merged));
+        }, 450);
+      }, 650);
+    }, 650);
+  }, 600);
 })();
 """.trimIndent()
 }

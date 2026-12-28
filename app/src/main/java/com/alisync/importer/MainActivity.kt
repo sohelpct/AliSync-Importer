@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -15,6 +17,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -30,6 +33,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: Prefs
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var txtTitle: TextView
     private lateinit var progressBar: ProgressBar
@@ -46,11 +51,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnOpenDraft: MaterialButton
 
     private val executor = Executors.newSingleThreadExecutor()
-    private val captureArmed = AtomicBoolean(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mobileArmed = AtomicBoolean(false)
+    private val desktopArmed = AtomicBoolean(false)
+    private val importSubmitted = AtomicBoolean(false)
+    private var desktopWebView: WebView? = null
+    private var desktopTimeoutRunnable: Runnable? = null
+    @Volatile
+    private var mobileCaptureJson: String? = null
+    @Volatile
+    private var desktopCaptureJson: String? = null
+    @Volatile
+    private var mobileDone = false
+    @Volatile
+    private var desktopDone = false
     private var isImporting = false
     private var lastEditUrl = ""
     @Volatile
     private var lastPageTitle = ""
+
+    private val desktopUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val productRegex = Regex("^/(?:item|i)/\\d{6,20}", RegexOption.IGNORE_CASE)
     private val aliHostRegex = Regex("(^|\\.)aliexpress\\.(com|us|ru|fr|es|it|de|nl|pl|pt|com\\.br|co\\.kr|co\\.jp)$", RegexOption.IGNORE_CASE)
@@ -70,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         prefs = Prefs(this)
+        rootContainer = findViewById(R.id.rootContainer)
         val mainContent = findViewById<View>(R.id.mainContent)
         val topBar = findViewById<View>(R.id.topBar)
         webView = findViewById(R.id.webView)
@@ -319,6 +341,205 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildDesktopProductUrl(currentUrl: String): String {
+        val uri = Uri.parse(currentUrl)
+        val host = uri.host?.lowercase().orEmpty()
+        val idMatch = Regex("/(?:item|i)/(\\d{6,20})").find(uri.path.orEmpty()) ?: return currentUrl
+        val id = idMatch.groupValues[1]
+        val desktopHost = when {
+            host.endsWith("aliexpress.us") -> "www.aliexpress.us"
+            host.startsWith("m.") -> "www." + host.removePrefix("m.")
+            host.startsWith("www.") -> host
+            else -> "www.aliexpress.com"
+        }
+        return "https://$desktopHost/item/$id.html"
+    }
+
+    private fun countImgTags(html: String): Int =
+        Regex("<img\\b", RegexOption.IGNORE_CASE).findAll(html).count()
+
+    private fun mergePayloads(mobileRaw: String?, desktopRaw: String?, fallbackTitle: String): String {
+        val baseRaw = desktopRaw?.takeIf { it.isNotBlank() } ?: mobileRaw ?: return "{}"
+        if (mobileRaw.isNullOrBlank() || desktopRaw.isNullOrBlank()) {
+            return injectFallbackTitle(baseRaw, fallbackTitle)
+        }
+        return try {
+            val dRoot = JSONObject(desktopRaw)
+            val mRoot = JSONObject(mobileRaw)
+            val dPay = dRoot.optJSONObject("payload") ?: return injectFallbackTitle(mobileRaw, fallbackTitle)
+            val mPay = mRoot.optJSONObject("payload") ?: return injectFallbackTitle(desktopRaw, fallbackTitle)
+
+            val merged = JSONObject(dPay.toString())
+
+            // Title & metadata: prefer desktop, fall back to mobile, then browser title.
+            val dTitle = dPay.optString("title").trim()
+            val mTitle = mPay.optString("title").trim()
+            merged.put("title", dTitle.ifBlank { mTitle.ifBlank { fallbackTitle } })
+
+            if (merged.optDouble("price", 0.0) <= 0.0 && mPay.optDouble("price", 0.0) > 0.0) {
+                merged.put("price", mPay.optDouble("price"))
+            }
+            if (merged.optString("brand").isBlank() && mPay.optString("brand").isNotBlank()) {
+                merged.put("brand", mPay.optString("brand"))
+            }
+            if (merged.optString("store_name").isBlank() && mPay.optString("store_name").isNotBlank()) {
+                merged.put("store_name", mPay.optString("store_name"))
+            }
+            if (merged.optString("item_id").isBlank() && mPay.optString("item_id").isNotBlank()) {
+                merged.put("item_id", mPay.optString("item_id"))
+            }
+
+            // Category: prefer non-empty desktop, else mobile.
+            val dCat = dPay.optJSONArray("category")
+            val mCat = mPay.optJSONArray("category")
+            if ((dCat == null || dCat.length() == 0) && mCat != null && mCat.length() > 0) {
+                merged.put("category", mCat)
+            }
+
+            // Images: union (desktop first), deduplicated, up to 20.
+            val imgs = JSONArray()
+            val seen = HashSet<String>()
+            listOf(dPay.optJSONArray("images"), mPay.optJSONArray("images")).forEach { arr ->
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val u = arr.optString(i).trim()
+                        if (u.isNotBlank() && seen.add(u) && imgs.length() < 20) imgs.put(u)
+                    }
+                }
+            }
+            merged.put("images", imgs)
+
+            // Specifics / Attributes: combine desktop + mobile keys.
+            val specs = JSONObject()
+            listOf(mPay.optJSONObject("specifics"), dPay.optJSONObject("specifics")).forEach { obj ->
+                if (obj != null) {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.optString(k).trim()
+                        if (k.isNotBlank() && v.isNotBlank()) specs.put(k, v)
+                    }
+                }
+            }
+            merged.put("specifics", specs)
+
+            // Description: prefer whichever has more <img> tags, then longer HTML.
+            val dDesc = dPay.optString("description_html")
+            val mDesc = mPay.optString("description_html")
+            val dImgCount = countImgTags(dDesc)
+            val mImgCount = countImgTags(mDesc)
+            val bestDesc = when {
+                dImgCount > mImgCount -> dDesc
+                mImgCount > dImgCount -> mDesc
+                dDesc.length >= mDesc.length -> dDesc
+                else -> mDesc
+            }
+            merged.put("description_html", bestDesc)
+
+            // Variations: pick whichever snapshot has more SKU items.
+            val dVars = dPay.optJSONObject("variations")
+            val mVars = mPay.optJSONObject("variations")
+            val dVarCount = dVars?.optJSONArray("items")?.length() ?: 0
+            val mVarCount = mVars?.optJSONArray("items")?.length() ?: 0
+            if (mVarCount > dVarCount && mVars != null) {
+                merged.put("variations", mVars)
+            } else if (dVars != null) {
+                merged.put("variations", dVars)
+            }
+
+            val safeJson = merged.toString().replace("</", "<\\/")
+            val descWrap = if (bestDesc.isNotBlank()) "<div class=\"wcalx-shadow-desc\">$bestDesc</div>" else ""
+            val html = "<!doctype html><html><head><script id=\"wcalx-captured\" type=\"application/json\">$safeJson</script></head><body>$descWrap</body></html>"
+            val url = dRoot.optString("url").ifBlank { mRoot.optString("url") }
+            JSONObject()
+                .put("url", url)
+                .put("payload", merged)
+                .put("html", html)
+                .toString()
+        } catch (_: Exception) {
+            injectFallbackTitle(baseRaw, fallbackTitle)
+        }
+    }
+
+    private fun destroyDesktopWebView() {
+        desktopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        desktopTimeoutRunnable = null
+        desktopWebView?.let { wv ->
+            try {
+                wv.stopLoading()
+                rootContainer.removeView(wv)
+                wv.destroy()
+            } catch (_: Exception) {}
+        }
+        desktopWebView = null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun startDesktopCapture(currentUrl: String) {
+        val desktopUrl = buildDesktopProductUrl(currentUrl)
+        destroyDesktopWebView()
+        desktopArmed.set(true)
+
+        val wv = WebView(this).apply {
+            visibility = View.INVISIBLE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                allowUniversalAccessFromFileURLs = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                userAgentString = desktopUserAgent
+            }
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        wv.addJavascriptInterface(DesktopBridge(), "AndroidBridge")
+
+        val injected = AtomicBoolean(false)
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                return scheme != "https" && scheme != "http"
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (url.isNullOrBlank() || !isProductUrl(url)) return
+                if (!desktopArmed.get() || !injected.compareAndSet(false, true)) return
+                // Allow React/SSR hydration for desktop swatches, specs & Shadow DOM description.
+                mainHandler.postDelayed({
+                    if (desktopArmed.get() && !isFinishing && !isDestroyed) {
+                        view?.evaluateJavascript(CaptureScript.JS, null)
+                    }
+                }, 2200L)
+            }
+        }
+
+        // Insert behind mainContent so user never sees the desktop WebView, yet it lays out & scrolls normally.
+        rootContainer.addView(wv, 0)
+        desktopWebView = wv
+
+        val timeout = Runnable {
+            if (desktopArmed.compareAndSet(true, false)) {
+                desktopDone = true
+                destroyDesktopWebView()
+                maybeSubmitMergedImport()
+            }
+        }
+        desktopTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 26000L)
+
+        wv.loadUrl(desktopUrl)
+    }
+
     private fun onImportClicked() {
         if (isImporting) return
         if (!prefs.isConfigured()) {
@@ -327,72 +548,128 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val currentUrl = webView.url
-        if (!isProductUrl(currentUrl)) {
+        if (!isProductUrl(currentUrl) || currentUrl == null) {
             showStatus("Open an AliExpress product page first.", isError = true, editUrl = "")
             return
         }
 
         lastPageTitle = cleanFallbackTitle(webView.title ?: txtTitle.text?.toString())
         isImporting = true
-        captureArmed.set(true)
+        mobileCaptureJson = null
+        desktopCaptureJson = null
+        mobileDone = false
+        desktopDone = false
+        importSubmitted.set(false)
+        mobileArmed.set(true)
         fabImport.isEnabled = false
         fabImport.text = getString(R.string.importing)
-        showStatus("Reading product details, description & all variants...", isError = false, editUrl = "")
+        showStatus("Reading full desktop variants, attributes & description images...", isError = false, editUrl = "")
+
         webView.evaluateJavascript(CaptureScript.JS, null)
+        if (currentUrl.contains("://m.aliexpress.", ignoreCase = true) || !currentUrl.contains("://www.aliexpress.", ignoreCase = true)) {
+            startDesktopCapture(currentUrl)
+        } else {
+            desktopDone = true
+        }
+    }
+
+    private fun maybeSubmitMergedImport() {
+        if (!mobileDone || !desktopDone) return
+        if (!importSubmitted.compareAndSet(false, true)) return
+
+        val mergedJson = mergePayloads(mobileCaptureJson, desktopCaptureJson, lastPageTitle)
+        val site = prefs.siteUrl
+        val user = prefs.username
+        val pass = prefs.appPassword
+        val runAi = prefs.runAiImmediately
+
+        val (varCount, specCount, descImgCount) = try {
+            val p = JSONObject(mergedJson).optJSONObject("payload")
+            val vc = p?.optJSONObject("variations")?.optJSONArray("items")?.length() ?: 0
+            val sc = p?.optJSONObject("specifics")?.length() ?: 0
+            val dc = countImgTags(p?.optString("description_html").orEmpty())
+            Triple(vc, sc, dc)
+        } catch (_: Exception) {
+            Triple(0, 0, 0)
+        }
+
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            destroyDesktopWebView()
+            showStatus("Uploading $varCount variant(s), $specCount spec(s), $descImgCount desc image(s)...", isError = false, editUrl = "")
+        }
+
+        executor.execute {
+            val client = WpClient(site, user, pass)
+            val res = client.importDraft(mergedJson)
+            if (!res.ok) {
+                finishImport(res.message, isError = true, editUrl = "")
+                return@execute
+            }
+            if (res.duplicate || !runAi || !res.aiQueued || res.productId <= 0) {
+                finishImport(res.message, isError = false, editUrl = res.editUrl)
+                return@execute
+            }
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                showStatus("${res.message} Running AI rewrite...", isError = false, editUrl = res.editUrl)
+            }
+
+            val aiRes = client.triggerAi(res.productId)
+            val finalMsg = if (aiRes.ok) {
+                "${res.message} AI rewrite done."
+            } else {
+                "${res.message} (AI: ${aiRes.message.ifBlank { "queued" }})"
+            }
+            finishImport(finalMsg, isError = false, editUrl = res.editUrl)
+        }
     }
 
     private inner class Bridge {
         @JavascriptInterface
         fun onCaptured(rawJson: String) {
-            if (!captureArmed.compareAndSet(true, false)) return
-            val site = prefs.siteUrl
-            val user = prefs.username
-            val pass = prefs.appPassword
-            val runAi = prefs.runAiImmediately
-            val enrichedJson = injectFallbackTitle(rawJson, lastPageTitle)
-
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                showStatus("Sending all variants & images to WooCommerce Draft...", isError = false, editUrl = "")
-            }
-
-            executor.execute {
-                val client = WpClient(site, user, pass)
-                val res = client.importDraft(enrichedJson)
-                if (!res.ok) {
-                    finishImport(res.message, isError = true, editUrl = "")
-                    return@execute
-                }
-                if (res.duplicate || !runAi || !res.aiQueued || res.productId <= 0) {
-                    finishImport(res.message, isError = false, editUrl = res.editUrl)
-                    return@execute
-                }
-
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    showStatus("${res.message} Running AI rewrite...", isError = false, editUrl = res.editUrl)
-                }
-
-                val aiRes = client.triggerAi(res.productId)
-                val finalMsg = if (aiRes.ok) {
-                    "${res.message} AI rewrite done."
-                } else {
-                    "${res.message} (AI: ${aiRes.message.ifBlank { "queued" }})"
-                }
-                finishImport(finalMsg, isError = false, editUrl = res.editUrl)
-            }
+            if (!mobileArmed.compareAndSet(true, false)) return
+            mobileCaptureJson = rawJson
+            mobileDone = true
+            maybeSubmitMergedImport()
         }
 
         @JavascriptInterface
         fun onCaptureError(err: String) {
-            if (!captureArmed.compareAndSet(true, false)) return
-            finishImport("Could not read this product page: $err", isError = true, editUrl = "")
+            if (!mobileArmed.compareAndSet(true, false)) return
+            mobileDone = true
+            if (desktopDone && desktopCaptureJson.isNullOrBlank()) {
+                finishImport("Could not read this product page: $err", isError = true, editUrl = "")
+            } else {
+                maybeSubmitMergedImport()
+            }
+        }
+    }
+
+    private inner class DesktopBridge {
+        @JavascriptInterface
+        fun onCaptured(rawJson: String) {
+            if (!desktopArmed.compareAndSet(true, false)) return
+            desktopCaptureJson = rawJson
+            desktopDone = true
+            runOnUiThread { destroyDesktopWebView() }
+            maybeSubmitMergedImport()
+        }
+
+        @JavascriptInterface
+        fun onCaptureError(@Suppress("UNUSED_PARAMETER") err: String) {
+            if (!desktopArmed.compareAndSet(true, false)) return
+            desktopDone = true
+            runOnUiThread { destroyDesktopWebView() }
+            maybeSubmitMergedImport()
         }
     }
 
     private fun finishImport(message: String, isError: Boolean, editUrl: String) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            destroyDesktopWebView()
             isImporting = false
             fabImport.isEnabled = true
             fabImport.text = getString(R.string.import_draft)
@@ -415,6 +692,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        destroyDesktopWebView()
         executor.shutdownNow()
         webView.destroy()
         super.onDestroy()
