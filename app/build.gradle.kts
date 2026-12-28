@@ -11,13 +11,35 @@ android {
         applicationId = "com.alisync.importer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
+        versionCode = 6
         versionName = "1.2.0"
         buildConfigField("String", "DEFAULT_SITE_URL", "\"https://bloominggo.com\"")
+        buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"sohelpct/AliSync-Importer\"")
     }
 
     buildFeatures {
         buildConfig = true
+    }
+
+    val ksPath = System.getenv("ALISYNC_KEYSTORE_PATH")
+    val ksPass = System.getenv("ALISYNC_KEYSTORE_PASSWORD")
+    val kAlias = System.getenv("ALISYNC_KEY_ALIAS")
+    val kPass = System.getenv("ALISYNC_KEY_PASSWORD")
+    if (
+        !ksPath.isNullOrBlank() &&
+        !ksPass.isNullOrBlank() &&
+        !kAlias.isNullOrBlank() &&
+        !kPass.isNullOrBlank() &&
+        file(ksPath).exists()
+    ) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
+            }
+        }
     }
 
     buildTypes {

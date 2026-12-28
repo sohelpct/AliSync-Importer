@@ -37,8 +37,10 @@ object CaptureScript {
     return u;
   }
   function parseMoney(t) {
-    var s = String(t || "").replace(/,/g, "");
-    var m = s.match(/(?:US\s*\${'$'}|\${'$'}|USD\s*)\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
+    var s = String(t || "").replace(/,/g, "").replace(/\s*\.\s*/g, ".").replace(/(\${'$'}|€|£)\s+/g, "${'$'}1");
+    var m = s.match(/(?:US\s*\${'$'}|\${'$'}|USD\s*)([0-9]+(?:\.[0-9]{1,2})?)/i);
+    if (m) return parseFloat(m[1]);
+    m = s.match(/(?:€|£)\s*([0-9]+(?:\.[0-9]{1,2})?)/);
     if (m) return parseFloat(m[1]);
     m = s.match(/([0-9]+\.[0-9]{1,2})/);
     if (m) return parseFloat(m[1]);
@@ -53,18 +55,24 @@ object CaptureScript {
   function isProductState(o) {
     return o && typeof o === "object" && (
       o.productInfoComponent || o.skuComponent || o.priceComponent ||
-      o.imageComponent || o.productPropComponent || o.subject ||
-      o.skuPriceList || o.productSKUPropertyList || o.imagePathList
+      o.imageComponent || o.productPropComponent ||
+      o.titleModule || o.skuModule || o.priceModule ||
+      o.imageModule || o.specsModule ||
+      o.subject || o.skuPriceList || o.productSKUPropertyList || o.imagePathList
+    );
+  }
+  function hasRichState(o) {
+    return o && typeof o === "object" && (
+      o.productInfoComponent || o.skuComponent || (o.priceComponent && o.imageComponent) ||
+      o.titleModule || o.skuModule || (o.priceModule && o.imageModule)
     );
   }
   function deepFindState(root, depth, seen) {
     if (!root || typeof root !== "object" || depth > 7) return null;
     if (seen.indexOf(root) >= 0) return null;
     seen.push(root);
-    if (root.productInfoComponent || root.skuComponent || (root.priceComponent && root.imageComponent)) return root;
-    if (root.data && typeof root.data === "object") {
-      if (root.data.productInfoComponent || root.data.skuComponent || (root.data.priceComponent && root.data.imageComponent)) return root.data;
-    }
+    if (hasRichState(root)) return root;
+    if (root.data && typeof root.data === "object" && hasRichState(root.data)) return root.data;
     var keys = Object.keys(root);
     for (var i = 0; i < keys.length && i < 60; i++) {
       var k = keys[i];
@@ -125,7 +133,7 @@ object CaptureScript {
     for (var s = 0; s < scripts.length; s++) {
       var txt = scripts[s].textContent || "";
       if (txt.length < 40) continue;
-      if (txt.indexOf("productInfoComponent") < 0 && txt.indexOf("skuComponent") < 0 && txt.indexOf("imagePathList") < 0) continue;
+      if (txt.indexOf("productInfoComponent") < 0 && txt.indexOf("skuComponent") < 0 && txt.indexOf("imagePathList") < 0 && txt.indexOf("skuModule") < 0 && txt.indexOf("priceModule") < 0) continue;
       for (var m = 0; m < markers.length; m++) {
         var parsed = extractJsonAfter(txt, markers[m]);
         if (parsed) {
@@ -135,6 +143,109 @@ object CaptureScript {
       }
     }
     return {};
+  }
+  function scanScriptPrice() {
+    var patterns = [
+      /"minActivityAmount"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+      /"skuActivityAmount"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+      /"activityAmount"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+      /"discountPrice"[\s\S]{0,200}?"minAmount"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+      /"formatedActivityPrice"\s*:\s*"([^"]{1,40})"/i,
+      /"targetSalePrice"\s*:\s*"?([0-9]+(?:\.[0-9]{1,2})?)"?/i,
+      /"minAmount"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+      /"skuAmount"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+      /"formatedPrice"\s*:\s*"([^"]{1,40})"/i,
+      /"minPrice"\s*:\s*"?([0-9]+(?:\.[0-9]{1,2})?)"?/i,
+      /"salePrice"\s*:\s*"?([0-9]+(?:\.[0-9]{1,2})?)"?/i
+    ];
+    var scripts = document.querySelectorAll("script:not([src])");
+    for (var p = 0; p < patterns.length; p++) {
+      for (var s = 0; s < scripts.length; s++) {
+        var txt = scripts[s].textContent || "";
+        if (txt.length < 30 || txt.length > 1500000) continue;
+        var m = txt.match(patterns[p]);
+        if (m) {
+          var v = parseMoney(m[1]);
+          if (v > 0 && v < 100000) return v;
+        }
+      }
+    }
+    return 0;
+  }
+  function isStrikethrough(el) {
+    var cur = el;
+    for (var d = 0; d < 4 && cur && cur.nodeType === 1; d++) {
+      var tag = cur.tagName;
+      if (tag === "S" || tag === "DEL" || tag === "STRIKE") return true;
+      try {
+        var cs = window.getComputedStyle(cur);
+        if (cs && (cs.textDecorationLine || cs.textDecoration || "").indexOf("line-through") >= 0) return true;
+      } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function maxFontSize(el) {
+    var best = 0;
+    try {
+      var s0 = parseFloat(window.getComputedStyle(el).fontSize || "0");
+      if (s0 > best) best = s0;
+      var ch = el.querySelectorAll("span, b, strong, em, i");
+      for (var i = 0; i < ch.length && i < 12; i++) {
+        var si = parseFloat(window.getComputedStyle(ch[i]).fontSize || "0");
+        if (si > best) best = si;
+      }
+    } catch (e) {}
+    return best;
+  }
+  function scanVisualPrice() {
+    var bestPrice = 0, bestScore = -1;
+    var els = document.querySelectorAll("div, span, p, b, strong, em");
+    var priceRe = /^(?:US\s*\${'$'}|\${'$'}|USD\s*|€|£)\s*([0-9]{1,5}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)${'$'}/i;
+    for (var i = 0; i < els.length && i < 2500; i++) {
+      var el = els[i];
+      if (!el || el.children.length > 8) continue;
+      if (el.closest && el.closest('header, nav, script, style, [class*="review"], [class*="recommend"], [class*="more-to-love"], [class*="similar"], [class*="coupon"], [class*="promo"]')) continue;
+      var raw = String(el.textContent || "").replace(/[\u200E\u200F\u00A0]/g, " ").replace(/\s+/g, " ").replace(/\s*\.\s*/g, ".").replace(/(\${'$'}|€|£)\s+/g, "${'$'}1").trim();
+      if (!raw || raw.length > 18) continue;
+      var m = raw.match(priceRe);
+      if (!m) continue;
+      var p = parseFloat(m[1].replace(/,/g, ""));
+      if (!(p > 0 && p < 100000)) continue;
+      if (isStrikethrough(el)) continue;
+      var ctx = String((el.parentElement && el.parentElement.textContent) || "").toLowerCase();
+      if (/coupon|delay|refund|shipping|save\s*\${'$'}|\boff\b|\bcoins\b|\bper\s+month\b|\binstallment\b/.test(ctx) && raw.length < ctx.length && ctx.length < 90) {
+        // Still allow if this element itself is very large (main price beside a promo badge).
+        if (maxFontSize(el) < 18) continue;
+      }
+      var rect;
+      try { rect = el.getBoundingClientRect(); } catch (e) { continue; }
+      if (!rect || rect.width === 0 || rect.height === 0) continue;
+      var fs = maxFontSize(el);
+      var hasUsd = /\${'$'}|USD/i.test(raw) ? 1 : 0;
+      var score = fs * 10 + hasUsd * 2 - (el.children.length * 0.5);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPrice = p;
+      }
+    }
+    if (bestPrice > 0) return bestPrice;
+    // Last resort: scan top portion of visible page text before Reviews / More to love.
+    try {
+      var bodyText = String((document.body && document.body.innerText) || "");
+      var cut = bodyText.search(/\b(Reviews|Customer Reviews|More to love|Specifications|Item guides)\b/i);
+      if (cut > 120) bodyText = bodyText.slice(0, cut);
+      bodyText = bodyText.replace(/\s*\.\s*/g, ".").replace(/(\${'$'}|€|£)\s+/g, "${'$'}1");
+      var re = /(?:US\s*\${'$'}|\${'$'}|USD\s*)([0-9]{1,5}(?:,[0-9]{3})*\.[0-9]{2})/gi;
+      var mm;
+      while ((mm = re.exec(bodyText)) !== null) {
+        var around = bodyText.slice(Math.max(0, mm.index - 20), Math.min(bodyText.length, mm.index + 32)).toLowerCase();
+        if (/coupon|delay|refund|save|shipping/.test(around)) continue;
+        var val = parseFloat(mm[1].replace(/,/g, ""));
+        if (val > 0 && val < 100000) return val;
+      }
+    } catch (e) {}
+    return 0;
   }
   function getLdProduct() {
     var out = { product: null, breadcrumbs: [] };
@@ -191,11 +302,12 @@ object CaptureScript {
     var ld = getLdProduct();
     var ldProd = ld.product || {};
     var idm = location.pathname.match(/\/(?:item|i)\/(\d{6,20})/);
-    var itemId = idm ? idm[1] : String((rp.productInfoComponent && rp.productInfoComponent.id) || (rp.metaDataComponent && rp.metaDataComponent.productId) || "");
+    var itemId = idm ? idm[1] : String((rp.productInfoComponent && rp.productInfoComponent.id) || (rp.actionModule && rp.actionModule.productId) || (rp.commonModule && rp.commonModule.productId) || (rp.metaDataComponent && rp.metaDataComponent.productId) || "");
 
     // Title: strictly skip empty or generic placeholders across desktop + mobile.
     var titleCandidates = [];
     if (rp.productInfoComponent && rp.productInfoComponent.subject) titleCandidates.push(rp.productInfoComponent.subject);
+    if (rp.titleModule && rp.titleModule.subject) titleCandidates.push(rp.titleModule.subject);
     if (rp.subject) titleCandidates.push(rp.subject);
     if (ldProd.name) titleCandidates.push(ldProd.name);
     var titleSelectors = [
@@ -227,18 +339,23 @@ object CaptureScript {
       if (cand) { title = cand; break; }
     }
 
-    // Price: check state, JSON-LD, meta tags, desktop & mobile price nodes.
+    // Price: check state (*Component & *Module), script JSON keys, JSON-LD, CSS selectors, meta tags, visual font-size scanner.
     var price = 0;
-    if (rp.priceComponent) {
-      var dp = rp.priceComponent.discountPrice || rp.priceComponent.origPrice;
-      if (dp && dp.minAmount && dp.minAmount.value) price = parseFloat(dp.minAmount.value);
-      else if (dp && dp.minActivityAmount && dp.minActivityAmount.value) price = parseFloat(dp.minActivityAmount.value);
-      else if (rp.priceComponent.price) price = parseMoney(rp.priceComponent.price);
+    var pComp = rp.priceComponent || rp.priceModule || null;
+    if (pComp) {
+      var dp = pComp.discountPrice || pComp.origPrice || pComp;
+      if (dp && dp.minActivityAmount && dp.minActivityAmount.value) price = parseFloat(dp.minActivityAmount.value);
+      else if (dp && dp.minAmount && dp.minAmount.value) price = parseFloat(dp.minAmount.value);
+      else if (dp && dp.maxActivityAmount && dp.maxActivityAmount.value) price = parseFloat(dp.maxActivityAmount.value);
+      else if (pComp.formatedActivityPrice) price = parseMoney(pComp.formatedActivityPrice);
+      else if (pComp.formatedPrice) price = parseMoney(pComp.formatedPrice);
+      else if (pComp.price) price = parseMoney(pComp.price);
     }
     if (!price && ldProd.offers) {
       var off = Array.isArray(ldProd.offers) ? ldProd.offers[0] : ldProd.offers;
       if (off) price = parseMoney(off.lowPrice || off.price || "");
     }
+    if (!price) price = scanScriptPrice();
     if (!price) {
       var priceSelectors = [
         '[class*="price--currentPriceText"]',
@@ -257,15 +374,17 @@ object CaptureScript {
         document.querySelectorAll(priceSelectors[ps]).forEach(function(el) {
           if (price) return;
           if (el.closest && el.closest('[class*="review"], [class*="recommend"], [class*="more-to-love"], [class*="similar"]')) return;
+          if (isStrikethrough(el)) return;
           var p = parseMoney(el.textContent);
           if (p > 0 && p < 100000) price = p;
         });
       }
     }
     if (!price) {
-      var ogPrice = (document.querySelector('meta[property="product:price:amount"], meta[property="og:price:amount"]') || {}).content;
+      var ogPrice = (document.querySelector('meta[property="product:price:amount"], meta[property="og:price:amount"], meta[name="twitter:data1"]') || {}).content;
       if (ogPrice) price = parseMoney(ogPrice);
     }
+    if (!price) price = scanVisualPrice();
 
     // Images: state, DCData, JSON-LD, gallery/swiper/carousel, og:image.
     var images = [], seen = {}, seenKf = {};
@@ -287,6 +406,9 @@ object CaptureScript {
     }
     if (rp.imageComponent && Array.isArray(rp.imageComponent.imagePathList)) {
       rp.imageComponent.imagePathList.forEach(function(u) { addImg(u, null); });
+    }
+    if (rp.imageModule && Array.isArray(rp.imageModule.imagePathList)) {
+      rp.imageModule.imagePathList.forEach(function(u) { addImg(u, null); });
     }
     if (Array.isArray(rp.imagePathList)) {
       rp.imagePathList.forEach(function(u) { addImg(u, null); });
@@ -313,7 +435,7 @@ object CaptureScript {
       v = clean(v);
       if (k && v && k.length < 80 && v.length < 240 && !specs[k] && !/^(customer reviews|choice|ships from|free shipping|high-concerned chemical)${'$'}/i.test(k)) specs[k] = v;
     }
-    var propList = (rp.productPropComponent && Array.isArray(rp.productPropComponent.props)) ? rp.productPropComponent.props : (Array.isArray(rp.props) ? rp.props : []);
+    var propList = (rp.productPropComponent && Array.isArray(rp.productPropComponent.props)) ? rp.productPropComponent.props : ((rp.specsModule && Array.isArray(rp.specsModule.props)) ? rp.specsModule.props : (Array.isArray(rp.props) ? rp.props : []));
     propList.forEach(function(p) { addSpec(p.attrName || p.name, p.attrValue || p.value); });
     document.querySelectorAll('[class*="specification--prop"], [class*="prop--item"], [class*="spec--item"]').forEach(function(p) {
       var k = (p.querySelector('[class*="specification--title"], [class*="title"], [class*="name"], [class*="label"]') || {}).textContent;
@@ -342,7 +464,7 @@ object CaptureScript {
     if (!cat.length && ld.breadcrumbs.length) cat = ld.breadcrumbs.slice();
 
     // Brand & Store name.
-    var store = clean((rp.sellerComponent && rp.sellerComponent.storeName) || (document.querySelector('[class*="store-detail--storeName"], [class*="store-info--name"], [class*="storeName"]') || {}).textContent || "");
+    var store = clean((rp.sellerComponent && rp.sellerComponent.storeName) || (rp.storeModule && rp.storeModule.storeName) || (document.querySelector('[class*="store-detail--storeName"], [class*="store-info--name"], [class*="storeName"]') || {}).textContent || "");
     var brand = specs["Brand Name"] || specs["Brand"] || (ldProd.brand && (ldProd.brand.name || ldProd.brand)) || "";
     brand = clean(brand);
     if (!brand && store) {
@@ -354,11 +476,11 @@ object CaptureScript {
       if (tm && !/^(NEW|HOT|USB|LED|LCD|DIY|OEM|PRO|MAX|MINI|FAST|FREE|MEN|WOMEN|KIDS)${'$'}/.test(tm[1])) brand = tm[1];
     }
 
-    // Variations: prefer exact SKU matrix, fall back to desktop & mobile DOM swatches.
+    // Variations: prefer exact SKU matrix (*Component or *Module), fall back to desktop & mobile DOM swatches.
     var attrs = {}, items = [], selected = {};
-    var skuComp = rp.skuComponent || rp;
+    var skuComp = rp.skuComponent || rp.skuModule || rp;
     var props = skuComp.productSKUPropertyList || [];
-    var skuPrices = (rp.priceComponent && rp.priceComponent.skuPriceList) ? rp.priceComponent.skuPriceList : (skuComp.skuPriceList || []);
+    var skuPrices = (rp.priceComponent && rp.priceComponent.skuPriceList) ? rp.priceComponent.skuPriceList : ((rp.priceModule && rp.priceModule.skuPriceList) ? rp.priceModule.skuPriceList : (skuComp.skuPriceList || []));
     if (props.length && skuPrices.length) {
       var valMap = {}, imgMap = {};
       props.forEach(function(prop) {

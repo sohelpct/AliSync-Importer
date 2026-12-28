@@ -7,6 +7,7 @@ import android.widget.ImageButton
 import android.widget.TextView
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -63,6 +64,13 @@ class SettingsActivity : AppCompatActivity() {
         val btnSave = findViewById<MaterialButton>(R.id.btnSave)
         val txtResult = findViewById<TextView>(R.id.txtTestResult)
 
+        val txtCurrentVersion = findViewById<TextView>(R.id.txtCurrentVersion)
+        val switchAutoUpdate = findViewById<SwitchMaterial>(R.id.switchAutoUpdate)
+        val inputRepo = findViewById<TextInputEditText>(R.id.inputGithubRepo)
+        val inputToken = findViewById<TextInputEditText>(R.id.inputGithubToken)
+        val btnCheckUpdate = findViewById<MaterialButton>(R.id.btnCheckUpdate)
+        val txtUpdateResult = findViewById<TextView>(R.id.txtUpdateResult)
+
         findViewById<ImageButton>(R.id.btnBackSettings).setOnClickListener { finish() }
 
         inputSite.setText(prefs.siteUrl)
@@ -70,15 +78,20 @@ class SettingsActivity : AppCompatActivity() {
         inputPass.setText(prefs.appPassword)
         switchAi.isChecked = prefs.runAiImmediately
 
-        fun showMsg(msg: String, isError: Boolean) {
-            txtResult.text = msg
-            txtResult.setTextColor(
+        txtCurrentVersion.text = "Current version: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
+        switchAutoUpdate.isChecked = prefs.autoCheckUpdates
+        inputRepo.setText(prefs.githubRepo)
+        inputToken.setText(prefs.githubToken)
+
+        fun showMsg(target: TextView, msg: String, isError: Boolean) {
+            target.text = msg
+            target.setTextColor(
                 ContextCompat.getColor(this, if (isError) R.color.status_err else R.color.status_ok)
             )
-            txtResult.setBackgroundColor(
+            target.setBackgroundColor(
                 ContextCompat.getColor(this, if (isError) R.color.status_err_bg else R.color.status_ok_bg)
             )
-            txtResult.visibility = View.VISIBLE
+            target.visibility = View.VISIBLE
         }
 
         btnSave.setOnClickListener {
@@ -86,14 +99,17 @@ class SettingsActivity : AppCompatActivity() {
             val user = inputUser.text?.toString()?.trim().orEmpty()
             val pass = inputPass.text?.toString()?.trim().orEmpty()
             if (!url.startsWith("https://", ignoreCase = true)) {
-                showMsg("Site URL must start with https://", true)
+                showMsg(txtResult, "Site URL must start with https://", true)
                 return@setOnClickListener
             }
             prefs.siteUrl = url
             prefs.username = user
             prefs.appPassword = pass
             prefs.runAiImmediately = switchAi.isChecked
-            showMsg("Settings saved securely on this phone.", false)
+            prefs.autoCheckUpdates = switchAutoUpdate.isChecked
+            prefs.githubRepo = inputRepo.text?.toString()?.trim().orEmpty()
+            prefs.githubToken = inputToken.text?.toString()?.trim().orEmpty()
+            showMsg(txtResult, "Settings saved securely on this phone.", false)
         }
 
         btnTest.setOnClickListener {
@@ -101,17 +117,80 @@ class SettingsActivity : AppCompatActivity() {
             val user = inputUser.text?.toString()?.trim().orEmpty()
             val pass = inputPass.text?.toString()?.trim().orEmpty()
             if (!url.startsWith("https://", ignoreCase = true) || user.isBlank() || pass.isBlank()) {
-                showMsg("Enter your https:// site URL, username, and Application Password.", true)
+                showMsg(txtResult, "Enter your https:// site URL, username, and Application Password.", true)
                 return@setOnClickListener
             }
             btnTest.isEnabled = false
-            showMsg("Testing connection...", false)
+            showMsg(txtResult, "Testing connection...", false)
             executor.execute {
                 val res = WpClient(url, user, pass).ping()
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     btnTest.isEnabled = true
-                    showMsg(res.message, !res.ok)
+                    showMsg(txtResult, res.message, !res.ok)
+                }
+            }
+        }
+
+        switchAutoUpdate.setOnCheckedChangeListener { _, isChecked ->
+            prefs.autoCheckUpdates = isChecked
+        }
+
+        btnCheckUpdate.setOnClickListener {
+            val repo = inputRepo.text?.toString()?.trim().orEmpty().ifBlank { BuildConfig.DEFAULT_GITHUB_REPO }
+            val token = inputToken.text?.toString()?.trim().orEmpty()
+            prefs.githubRepo = repo
+            prefs.githubToken = token
+            btnCheckUpdate.isEnabled = false
+            showMsg(txtUpdateResult, "Checking GitHub Releases...", false)
+            executor.execute {
+                val res = UpdateChecker.checkForUpdate(repo, BuildConfig.VERSION_CODE, token)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnCheckUpdate.isEnabled = true
+                    showMsg(txtUpdateResult, res.message, !res.ok)
+                    val info = res.info
+                    if (res.ok && res.updateAvailable && info != null) {
+                        AlertDialog.Builder(this)
+                            .setTitle(info.title)
+                            .setMessage(
+                                if (info.notes.isNotBlank()) info.notes
+                                else "A newer version (build ${info.versionCode}) is ready to download and install."
+                            )
+                            .setPositiveButton("Update now") { _, _ ->
+                                btnCheckUpdate.isEnabled = false
+                                showMsg(txtUpdateResult, "Downloading update... 0%", false)
+                                executor.execute {
+                                    try {
+                                        val apk = UpdateChecker.downloadApk(this, info, token) { pct ->
+                                            runOnUiThread {
+                                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                                showMsg(txtUpdateResult, "Downloading update... $pct%", false)
+                                            }
+                                        }
+                                        runOnUiThread {
+                                            if (isFinishing || isDestroyed) return@runOnUiThread
+                                            btnCheckUpdate.isEnabled = true
+                                            val started = UpdateChecker.installApk(this, apk)
+                                            showMsg(
+                                                txtUpdateResult,
+                                                if (started) "Update ready — confirm install on screen."
+                                                else "Enable 'Install unknown apps' for AliSync, then tap Check for update again.",
+                                                false
+                                            )
+                                        }
+                                    } catch (e: Exception) {
+                                        runOnUiThread {
+                                            if (isFinishing || isDestroyed) return@runOnUiThread
+                                            btnCheckUpdate.isEnabled = true
+                                            showMsg(txtUpdateResult, "Download failed: ${e.message}", true)
+                                        }
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Later", null)
+                            .show()
+                    }
                 }
             }
         }

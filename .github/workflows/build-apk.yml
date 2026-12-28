@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,7 +26,31 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Read app version
+        run: |
+          APP_CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          APP_VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)
+          echo "APP_CODE=$APP_CODE" >> "$GITHUB_ENV"
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
+
+      - name: Restore persistent signing key (optional)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/alisync-signing.jks"
+            echo "ALISYNC_KEYSTORE_PATH=$RUNNER_TEMP/alisync-signing.jks" >> "$GITHUB_ENV"
+            echo "Using persistent signing keystore."
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret found; using temporary debug key."
+          fi
+
       - name: Build Debug APK
+        env:
+          ALISYNC_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALISYNC_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ALISYNC_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload APK artifact
@@ -31,3 +58,12 @@ jobs:
         with:
           name: AliSync-Importer-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish GitHub Release for in-app updates
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VER }}-b${{ env.APP_CODE }}
+          name: AliSync Importer v${{ env.APP_VER }} (build ${{ env.APP_CODE }})
+          body: Automated APK build from commit ${{ github.sha }}.
+          make_latest: 'true'
+          files: app/build/outputs/apk/debug/app-debug.apk

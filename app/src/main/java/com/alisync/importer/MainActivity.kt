@@ -21,6 +21,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -110,6 +111,69 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.loadUrl("https://m.aliexpress.com/")
+
+        if (prefs.autoCheckUpdates) {
+            checkUpdatesQuietly()
+        }
+    }
+
+    private fun checkUpdatesQuietly() {
+        val repo = prefs.githubRepo
+        val token = prefs.githubToken
+        executor.execute {
+            val res = UpdateChecker.checkForUpdate(repo, BuildConfig.VERSION_CODE, token)
+            val info = res.info
+            if (res.ok && res.updateAvailable && info != null) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    promptUpdateDialog(info, token)
+                }
+            }
+        }
+    }
+
+    private fun promptUpdateDialog(info: UpdateInfo, token: String) {
+        val msg = buildString {
+            append("A newer version is ready to install (build ${info.versionCode}).")
+            if (info.notes.isNotBlank()) {
+                append("\n\n")
+                append(info.notes)
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(info.title)
+            .setMessage(msg)
+            .setPositiveButton("Update now") { _, _ -> startUpdateDownload(info, token) }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun startUpdateDownload(info: UpdateInfo, token: String) {
+        showStatus("Downloading update... 0%", isError = false, editUrl = "")
+        executor.execute {
+            try {
+                val apk = UpdateChecker.downloadApk(this, info, token) { pct ->
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        showStatus("Downloading update... $pct%", isError = false, editUrl = "")
+                    }
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val started = UpdateChecker.installApk(this, apk)
+                    if (started) {
+                        showStatus("Update ready — confirm install on screen.", isError = false, editUrl = "")
+                    } else {
+                        showStatus("Allow 'Install unknown apps' for AliSync, then tap Check for update in Settings.", isError = false, editUrl = "")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    showStatus("Update download failed: ${e.message}", isError = true, editUrl = "")
+                }
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

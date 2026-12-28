@@ -42,6 +42,22 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("run_ai_now", true)
         set(value) = prefs.edit().putBoolean("run_ai_now", value).apply()
 
+    var autoCheckUpdates: Boolean
+        get() = prefs.getBoolean("auto_check_updates", true)
+        set(value) = prefs.edit().putBoolean("auto_check_updates", value).apply()
+
+    var githubRepo: String
+        get() = prefs.getString("github_repo", BuildConfig.DEFAULT_GITHUB_REPO)
+            ?.trim()
+            ?.trim('/')
+            ?.ifEmpty { BuildConfig.DEFAULT_GITHUB_REPO }
+            ?: BuildConfig.DEFAULT_GITHUB_REPO
+        set(value) = prefs.edit().putString("github_repo", value.trim().trim('/')).apply()
+
+    var githubToken: String
+        get() = prefs.getString("github_token", "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString("github_token", value.trim()).apply()
+
     fun isConfigured(): Boolean =
         siteUrl.startsWith("https://", ignoreCase = true) &&
             username.isNotBlank() &&
