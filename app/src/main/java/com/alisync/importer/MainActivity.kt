@@ -3,9 +3,11 @@ package com.alisync.importer
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -17,11 +19,17 @@ import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -40,16 +48,29 @@ class MainActivity : AppCompatActivity() {
     private val captureArmed = AtomicBoolean(false)
     private var isImporting = false
     private var lastEditUrl = ""
+    @Volatile
+    private var lastPageTitle = ""
 
     private val productRegex = Regex("^/(?:item|i)/\\d{6,20}", RegexOption.IGNORE_CASE)
     private val aliHostRegex = Regex("(^|\\.)aliexpress\\.(com|us|ru|fr|es|it|de|nl|pl|pt|com\\.br|co\\.kr|co\\.jp)$", RegexOption.IGNORE_CASE)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE),
+            navigationBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE)
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+
         prefs = Prefs(this)
+        val mainContent = findViewById<View>(R.id.mainContent)
+        val topBar = findViewById<View>(R.id.topBar)
         webView = findViewById(R.id.webView)
         txtTitle = findViewById(R.id.txtTitle)
         progressBar = findViewById(R.id.progressBar)
@@ -57,6 +78,8 @@ class MainActivity : AppCompatActivity() {
         statusCard = findViewById(R.id.statusCard)
         txtStatus = findViewById(R.id.txtStatus)
         btnOpenDraft = findViewById(R.id.btnOpenDraft)
+
+        applySystemBarInsets(mainContent, topBar)
 
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener {
             if (webView.canGoBack()) webView.goBack() else finish()
@@ -172,6 +195,66 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun applySystemBarInsets(mainContent: View, topBar: View) {
+        val baseTopBarHeight = topBar.layoutParams.height
+        val root = findViewById<View>(R.id.rootContainer)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            topBar.setPadding(dp(6), bars.top, dp(6), 0)
+            topBar.layoutParams = topBar.layoutParams.apply {
+                height = baseTopBarHeight + bars.top
+            }
+            mainContent.setPadding(bars.left, 0, bars.right, bars.bottom)
+
+            (fabImport.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.bottomMargin = dp(68) + bars.bottom
+                lp.marginEnd = dp(16) + bars.right
+                fabImport.layoutParams = lp
+            }
+            (statusCard.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.bottomMargin = dp(128) + bars.bottom
+                lp.marginStart = dp(12) + bars.left
+                lp.marginEnd = dp(12) + bars.right
+                statusCard.layoutParams = lp
+            }
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    private fun cleanFallbackTitle(raw: String?): String {
+        var t = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
+        t = t.replace(Regex("\\s*[-|]\\s*AliExpress(?:\\s+\\d+)?\\s*$", RegexOption.IGNORE_CASE), "").trim()
+        if (t.length < 4 || t.equals("AliExpress", ignoreCase = true)) return ""
+        return t
+    }
+
+    private fun injectFallbackTitle(rawJson: String, fallbackTitle: String): String {
+        if (fallbackTitle.isBlank()) return rawJson
+        return try {
+            val root = JSONObject(rawJson)
+            val payload = root.optJSONObject("payload") ?: return rawJson
+            if (payload.optString("title").isNotBlank()) return rawJson
+            payload.put("title", fallbackTitle)
+            root.put("payload", payload)
+            val html = root.optString("html")
+            if (html.isNotBlank() && html.contains("id=\"wcalx-captured\"")) {
+                val safe = payload.toString().replace("</", "<\\/")
+                val updated = html.replace(
+                    Regex("(<script id=\"wcalx-captured\" type=\"application/json\">)[\\s\\S]*?(</script>)")
+                ) { mr -> mr.groupValues[1] + safe + mr.groupValues[2] }
+                root.put("html", updated)
+            }
+            root.toString()
+        } catch (_: Exception) {
+            rawJson
+        }
+    }
+
     private fun onImportClicked() {
         if (isImporting) return
         if (!prefs.isConfigured()) {
@@ -185,6 +268,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        lastPageTitle = cleanFallbackTitle(webView.title ?: txtTitle.text?.toString())
         isImporting = true
         captureArmed.set(true)
         fabImport.isEnabled = false
@@ -201,6 +285,7 @@ class MainActivity : AppCompatActivity() {
             val user = prefs.username
             val pass = prefs.appPassword
             val runAi = prefs.runAiImmediately
+            val enrichedJson = injectFallbackTitle(rawJson, lastPageTitle)
 
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -209,7 +294,7 @@ class MainActivity : AppCompatActivity() {
 
             executor.execute {
                 val client = WpClient(site, user, pass)
-                val res = client.importDraft(rawJson)
+                val res = client.importDraft(enrichedJson)
                 if (!res.ok) {
                     finishImport(res.message, isError = true, editUrl = "")
                     return@execute

@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/settingsRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/surface_bg"
+    android:fitsSystemWindows="false"
     android:orientation="vertical">
 
     <LinearLayout
+        android:id="@+id/settingsTopBar"
         android:layout_width="match_parent"
         android:layout_height="52dp"
         android:background="@color/surface_card"
@@ -39,8 +42,10 @@
         android:background="@color/border_subtle" />
 
     <ScrollView
+        android:id="@+id/settingsScroll"
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:clipToPadding="false">
 
         <LinearLayout
             android:layout_width="match_parent"

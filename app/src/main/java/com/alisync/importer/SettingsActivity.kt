@@ -1,11 +1,17 @@
 package com.alisync.importer
 
+import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.widget.ImageButton
 import android.widget.TextView
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
@@ -17,8 +23,36 @@ class SettingsActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE),
+            navigationBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE)
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+
+        val root = findViewById<View>(R.id.settingsRoot)
+        val topBar = findViewById<View>(R.id.settingsTopBar)
+        val scroll = findViewById<View>(R.id.settingsScroll)
+        val baseTopHeight = topBar.layoutParams.height
+        val pad6 = (6 * resources.displayMetrics.density).toInt()
+        val pad16 = (16 * resources.displayMetrics.density).toInt()
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            topBar.setPadding(pad6, bars.top, pad16, 0)
+            topBar.layoutParams = topBar.layoutParams.apply {
+                height = baseTopHeight + bars.top
+            }
+            scroll.setPadding(bars.left, 0, bars.right, bars.bottom)
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(root)
 
         prefs = Prefs(this)
         val inputSite = findViewById<TextInputEditText>(R.id.inputSiteUrl)

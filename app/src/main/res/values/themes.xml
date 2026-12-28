@@ -4,7 +4,9 @@
         <item name="colorPrimary">@color/brand_orange</item>
         <item name="colorOnPrimary">@android:color/white</item>
         <item name="android:statusBarColor">@color/surface_card</item>
+        <item name="android:navigationBarColor">@color/surface_card</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">@color/surface_bg</item>
     </style>
 </resources>

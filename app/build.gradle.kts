@@ -11,7 +11,7 @@ android {
         applicationId = "com.alisync.importer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = "1.2.0"
         buildConfigField("String", "DEFAULT_SITE_URL", "\"https://bloominggo.com\"")
     }
@@ -41,6 +41,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
