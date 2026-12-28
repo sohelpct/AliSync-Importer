@@ -11,8 +11,8 @@ android {
         applicationId = "com.alisync.importer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.2.0"
+        versionCode = 9
+        versionName = "1.2.1"
         buildConfigField("String", "DEFAULT_SITE_URL", "\"https://bloominggo.com\"")
         buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"sohelpct/AliSync-Importer\"")
     }

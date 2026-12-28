@@ -274,12 +274,14 @@ object CaptureScript {
       var box = document.createElement("div");
       box.innerHTML = html;
       box.querySelectorAll("img").forEach(function(im) {
-        var u = im.getAttribute("data-src") || im.getAttribute("data-lazy") || im.getAttribute("data-original") || im.getAttribute("src") || "";
-        if (!u && im.getAttribute("srcset")) u = im.getAttribute("srcset").split(",")[0].trim().split(" ")[0];
+        var u = im.getAttribute("data-src") || im.getAttribute("data-ks-lazyload") || im.getAttribute("data-lazy") || im.getAttribute("data-original") || im.getAttribute("src") || "";
+        if ((!u || /^data:/i.test(u)) && im.getAttribute("srcset")) u = im.getAttribute("srcset").split(",")[0].trim().split(" ")[0];
         u = normImg(u);
         if (u) {
           im.setAttribute("src", u);
           im.removeAttribute("data-src");
+        } else {
+          im.remove();
         }
       });
       return stripJunk(box.innerHTML);
@@ -287,41 +289,70 @@ object CaptureScript {
       return html;
     }
   }
+  function findSectionHeading(re) {
+    var els = document.querySelectorAll("h1, h2, h3, h4, [class*='title'], [class*='header'], [id*='nav-']");
+    for (var i = 0; i < els.length; i++) {
+      var e = els[i];
+      if (e.closest && e.closest('header, nav, [class*="review"], [class*="recommend"], [class*="more-to-love"]')) continue;
+      if (e.children.length > 3) continue;
+      if (re.test(clean(e.textContent))) return e;
+    }
+    return null;
+  }
   function getDescHtml() {
-    var root = document.querySelector('#product-description, [data-pl="product-description"], [class*="description--product-description"], [class*="extend--content"], [class*="detail-desc-decorate-richtext"], #nav-description, [class*="pdp-description"], [class*="desc--container"]');
+    var roots = document.querySelectorAll('#product-description, [data-pl="product-description"], [class*="description--product-description"], [class*="description--origin-part"], [class*="detail-desc-decorate-richtext"], #nav-description, [class*="pdp-description"], [class*="desc--container"]');
     var best = "";
+    function consider(raw) {
+      var h = promoteDescImages(stripJunk(raw));
+      if (!h) return;
+      if (/sku-item--|slider--item|image-view-magnifier|more-to-love|review--list/i.test(h)) return;
+      var textLen = h.replace(/<[^>]+>/g, "").trim().length;
+      if ((textLen > 20 || /<img\b/i.test(h)) && h.length > best.length) best = h;
+    }
     function check(node) {
       if (!node) return;
-      if (node.shadowRoot) {
-        var sh = promoteDescImages(stripJunk(node.shadowRoot.innerHTML));
-        if (sh.length > best.length && (sh.replace(/<[^>]+>/g, "").trim().length > 20 || /<img\b/i.test(sh))) best = sh;
-      }
+      if (node.shadowRoot) consider(node.shadowRoot.innerHTML);
       if (node.tagName === "TEMPLATE" && node.content) {
         var tw = document.createElement("div");
         tw.appendChild(node.content.cloneNode(true));
-        var th = promoteDescImages(stripJunk(tw.innerHTML));
-        if (th.length > best.length && (th.replace(/<[^>]+>/g, "").trim().length > 20 || /<img\b/i.test(th))) best = th;
+        consider(tw.innerHTML);
+      }
+      if (node.tagName === "IFRAME") {
+        try {
+          if (node.contentDocument && node.contentDocument.body) consider(node.contentDocument.body.innerHTML);
+        } catch (e) {}
       }
     }
-    if (root) {
+    roots.forEach(function(root) {
+      if (root.closest && root.closest('[class*="review"], [class*="recommend"], [class*="more-to-love"], [class*="sku-"], [class*="slider--"]')) return;
       check(root);
       if (root.querySelectorAll) root.querySelectorAll("*").forEach(check);
-      if (best) return best;
-      var light = promoteDescImages(stripJunk(root.innerHTML));
-      if (light.replace(/<[^>]+>/g, "").trim().length > 40 || /<img\b/i.test(light)) return light;
-    }
-    document.querySelectorAll('[class*="extend--"], [class*="description--"], #product-description, template').forEach(function(n) {
-      check(n);
-      if (n.querySelectorAll) n.querySelectorAll("*").forEach(check);
+      if (!best) consider(root.innerHTML);
     });
     return best;
   }
   function expandCollapsedSections() {
     try {
-      document.querySelectorAll('button, a, [role="button"]').forEach(function(el) {
+      var specEl = document.querySelector('#nav-specification, [data-pl="product-specs"], [class*="specification--wrap"], [class*="specification"]') || findSectionHeading(/^Specifications${'$'}/i);
+      var descEl = document.querySelector('#nav-description, #product-description, [data-pl="product-description"], [class*="description--product-description"], [class*="description--origin-part"]') || findSectionHeading(/^(Description|Item description)${'$'}/i);
+      var stopEl = findSectionHeading(/^(More to love|Store|Seller|Customer Reviews|Recommended)/i);
+      document.querySelectorAll('button, a, [role="button"], [class*="extend--btn"], [class*="specification--btn"]').forEach(function(el) {
         var txt = clean(el.textContent || "");
-        if (!/^(view more|show more|see more|more specs|expand)${'$'}/i.test(txt)) return;
-        if (el.closest && el.closest('[class*="specification"], [class*="extend--"], [class*="description--"], #nav-specification, #nav-description')) {
+        if (!/^(view more|show more|see more|view all|show all|see all|more specs|expand)${'$'}/i.test(txt)) return;
+        if (el.closest && el.closest('header, nav, footer, [class*="review"], [class*="recommend"], [class*="more-to-love"], [class*="store-"]')) return;
+        var inside = el.closest && el.closest('[class*="specification"], #nav-specification, [data-pl*="spec"], [class*="description--"], #nav-description, #product-description, [class*="extend--"]');
+        var between = false;
+        if (!inside && specEl && typeof specEl.compareDocumentPosition === "function") {
+          var afterSpec = !!(specEl.compareDocumentPosition(el) & 4);
+          var beforeStop = !stopEl || !!(el.compareDocumentPosition(stopEl) & 4);
+          if (afterSpec && beforeStop) between = true;
+        }
+        if (!inside && !between && descEl && typeof descEl.compareDocumentPosition === "function") {
+          var afterDesc = !!(descEl.compareDocumentPosition(el) & 4);
+          var beforeStop2 = !stopEl || !!(el.compareDocumentPosition(stopEl) & 4);
+          if (afterDesc && beforeStop2) between = true;
+        }
+        if (inside || between) {
           try { el.click(); } catch (e) {}
         }
       });

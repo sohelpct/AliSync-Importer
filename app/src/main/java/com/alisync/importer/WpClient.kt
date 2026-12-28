@@ -16,7 +16,19 @@ data class ApiResult(
     val editUrl: String = "",
     val duplicate: Boolean = false,
     val aiQueued: Boolean = false,
+    val imageToken: String = "",
+    val imageTotal: Int = 0,
     val data: JSONObject? = null
+)
+
+data class StepResult(
+    val ok: Boolean,
+    val finished: Boolean,
+    val done: Int = 0,
+    val total: Int = 0,
+    val copied: Int = 0,
+    val failed: Int = 0,
+    val message: String = ""
 )
 
 class WpClient(
@@ -73,12 +85,36 @@ class WpClient(
         }
     }
 
+    private fun stripHtml(raw: String): String {
+        return raw
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("</p>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun parseJsonOrNull(raw: String): JSONObject? {
+        return try {
+            if (raw.trimStart().startsWith("{")) JSONObject(raw) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun ping(): ApiResult {
         return try {
             val (code, raw) = request("GET", "/wp-json/wcalx/v1/ping", null, 20000)
-            val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
-            if (code !in 200..299) {
-                val msg = json.optString("message", "HTTP $code: Check URL, username, and Application Password.")
+            val json = parseJsonOrNull(raw)
+            if (code !in 200..299 || json == null) {
+                val msg = json?.optString("message")?.let { stripHtml(it) }?.takeIf { it.isNotBlank() }
+                    ?: stripHtml(raw).take(220).ifBlank { "HTTP $code: Check URL, username, and Application Password." }
                 ApiResult(false, msg)
             } else {
                 val name = json.optString("site_name", "WordPress")
@@ -99,20 +135,23 @@ class WpClient(
 
     fun importDraft(capturedJson: String): ApiResult {
         return try {
-            val body = JSONObject(capturedJson)
-            val (code, raw) = request("POST", "/wp-json/wcalx/v1/import", body, 180000)
-            val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
-            if (code !in 200..299) {
-                val msg = json.optString("message", "Import failed (HTTP $code).")
+            val body = JSONObject(capturedJson).put("chunk_images", true)
+            val (code, raw) = request("POST", "/wp-json/wcalx/v1/import", body, 90000)
+            val json = parseJsonOrNull(raw)
+            if (code !in 200..299 || json == null) {
+                val msg = json?.optString("message")?.let { stripHtml(it) }?.takeIf { it.isNotBlank() }
+                    ?: stripHtml(raw).take(260).ifBlank { "Import failed (HTTP $code)." }
                 ApiResult(false, msg)
             } else {
                 ApiResult(
                     ok = json.optBoolean("ok", true),
-                    message = json.optString("message", "Imported as Draft."),
+                    message = stripHtml(json.optString("message", "Imported as Draft.")),
                     productId = json.optInt("product_id", 0),
                     editUrl = json.optString("edit_url", ""),
                     duplicate = json.optBoolean("duplicate", false),
                     aiQueued = json.optBoolean("ai_queued", false),
+                    imageToken = json.optString("image_token", ""),
+                    imageTotal = json.optInt("image_total", 0),
                     data = json
                 )
             }
@@ -121,16 +160,43 @@ class WpClient(
         }
     }
 
+    fun importStep(token: String): StepResult {
+        return try {
+            val body = JSONObject().put("token", token)
+            val (code, raw) = request("POST", "/wp-json/wcalx/v1/import-step", body, 90000)
+            val json = parseJsonOrNull(raw)
+            if (code !in 200..299 || json == null) {
+                val msg = json?.optString("message")?.let { stripHtml(it) }?.takeIf { it.isNotBlank() }
+                    ?: stripHtml(raw).take(220).ifBlank { "Image step failed (HTTP $code)." }
+                StepResult(ok = false, finished = true, message = msg)
+            } else {
+                StepResult(
+                    ok = json.optBoolean("ok", true),
+                    finished = json.optBoolean("finished", true),
+                    done = json.optInt("done", 0),
+                    total = json.optInt("total", 0),
+                    copied = json.optInt("copied", 0),
+                    failed = json.optInt("failed", 0),
+                    message = stripHtml(json.optString("message", ""))
+                )
+            }
+        } catch (e: Exception) {
+            StepResult(ok = false, finished = false, message = e.message ?: "Network error")
+        }
+    }
+
     fun triggerAi(productId: Int): ApiResult {
         return try {
             val (code, raw) = request("POST", "/wp-json/wcalx/v1/ai/$productId", JSONObject(), 120000)
-            val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
-            if (code !in 200..299) {
-                ApiResult(false, json.optString("message", "AI HTTP $code"))
+            val json = parseJsonOrNull(raw)
+            if (code !in 200..299 || json == null) {
+                val msg = json?.optString("message")?.let { stripHtml(it) }?.takeIf { it.isNotBlank() }
+                    ?: stripHtml(raw).take(220).ifBlank { "AI HTTP $code" }
+                ApiResult(false, msg)
             } else {
                 ApiResult(
                     ok = json.optBoolean("ok", false),
-                    message = json.optString("message", "")
+                    message = stripHtml(json.optString("message", ""))
                 )
             }
         } catch (e: Exception) {

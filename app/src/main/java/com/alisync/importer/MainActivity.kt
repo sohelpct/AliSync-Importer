@@ -606,21 +606,56 @@ class MainActivity : AppCompatActivity() {
                 finishImport(res.message, isError = true, editUrl = "")
                 return@execute
             }
-            if (res.duplicate || !runAi || !res.aiQueued || res.productId <= 0) {
+            if (res.duplicate || res.productId <= 0) {
                 finishImport(res.message, isError = false, editUrl = res.editUrl)
+                return@execute
+            }
+
+            var summary = res.message
+            if (res.imageToken.isNotBlank()) {
+                var finishedImages = false
+                var retries = 0
+                var steps = 0
+                while (!finishedImages && steps < 25) {
+                    steps++
+                    val step = client.importStep(res.imageToken)
+                    if (!step.ok) {
+                        if (!step.finished && retries < 2) {
+                            retries++
+                            Thread.sleep(1500)
+                            continue
+                        }
+                        summary = "Saved draft (some images skipped: ${step.message})."
+                        break
+                    }
+                    retries = 0
+                    if (step.finished) {
+                        finishedImages = true
+                        summary = "Saved draft with $varCount variant(s), $specCount spec(s), ${step.copied} image(s)."
+                    } else {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            showStatus("Copying pictures: ${step.done} of ${step.total}...", isError = false, editUrl = res.editUrl)
+                        }
+                    }
+                }
+            }
+
+            if (!runAi || !res.aiQueued) {
+                finishImport(summary, isError = false, editUrl = res.editUrl)
                 return@execute
             }
 
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                showStatus("${res.message} Running AI rewrite...", isError = false, editUrl = res.editUrl)
+                showStatus("$summary Running AI rewrite...", isError = false, editUrl = res.editUrl)
             }
 
             val aiRes = client.triggerAi(res.productId)
             val finalMsg = if (aiRes.ok) {
-                "${res.message} AI rewrite done."
+                "$summary AI rewrite done."
             } else {
-                "${res.message} (AI: ${aiRes.message.ifBlank { "queued" }})"
+                "$summary (AI: ${aiRes.message.ifBlank { "queued" }})"
             }
             finishImport(finalMsg, isError = false, editUrl = res.editUrl)
         }

@@ -1,9 +1,9 @@
-# AliSync Importer — Android Companion App (v1.2.0)
+# AliSync Importer — Android Companion App (v1.2.1)
 
 Browse AliExpress right on your Android phone. Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures the title, gallery, **all variants**, prices, specifications, Shadow DOM description, brand, and category, sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads images, and runs your AI SEO rewrite.
 
 ## 1. Update WordPress plugin first
-Upload **woo-aliexpress-importer-1.2.0.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, and replace the older version.
+Upload **woo-aliexpress-importer-1.2.1.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, and replace the older version.
 
 ## 2. Create a WordPress Application Password
 1. In WordPress Admin, open **Users -> Profile -> Application Passwords**.
