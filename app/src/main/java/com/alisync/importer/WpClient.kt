@@ -120,13 +120,15 @@ class WpClient(
                 val name = json.optString("site_name", "WordPress")
                 val ver = json.optString("version", "")
                 val aiReady = json.optBoolean("ai_ready", false)
-                val aiSrc = json.optString("ai_source", "none")
+                val aiModel = json.optString("ai_model", "")
+                val aiEngine = json.optString("ai_engine", "draft-ai-seo")
+                val aiLabel = if (aiEngine == "draft-ai-seo") "Draft AI SEO" else aiEngine
                 val aiText = if (aiReady) {
-                    "AI ready (${json.optString("ai_provider")}/${json.optString("ai_model")}, $aiSrc key)"
+                    "$aiLabel ready (${aiModel.ifBlank { json.optString("ai_provider") }})"
                 } else {
-                    "AI key missing"
+                    "$aiLabel key missing"
                 }
-                ApiResult(true, "Connected to $name · plugin v$ver · $aiText", data = json)
+                ApiResult(true, "Connected to $name · plugin v$ver · AliExpress + Amazon · $aiText", data = json)
             }
         } catch (e: Exception) {
             ApiResult(false, e.message ?: "Connection failed")

@@ -1,9 +1,9 @@
-# AliSync Importer — Android Companion App (v1.2.1)
+# AliSync Importer — Android Companion App (v2.0.0, build 10)
 
-Browse AliExpress right on your Android phone. Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures the title, gallery, **all variants**, prices, specifications, Shadow DOM description, brand, and category, sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads images, and runs your AI SEO rewrite.
+Browse **AliExpress** and **Amazon** right on your Android phone (switch stores anytime using the **AMZ / ALX** button in the top bar). Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures gallery images, **all variants & swatch prices**, full specifications (including Amazon side-sheet & sustainability and AliExpress popup specs), and CDN-linked description images, sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads gallery/variant images in chunks, and runs **Draft AI SEO v2.1.0**.
 
 ## 1. Update WordPress plugin first
-Upload **woo-aliexpress-importer-1.2.1.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, and replace the older version.
+Upload **woo-product-importer-2.0.0.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, and replace the older version.
 
 ## 2. Create a WordPress Application Password
 1. In WordPress Admin, open **Users -> Profile -> Application Passwords**.
@@ -13,9 +13,9 @@ Upload **woo-aliexpress-importer-1.2.1.zip** in WordPress Admin -> Plugins -> Ad
 ## 3. Build the installable APK (2 easy options)
 
 ### Option A — No Android Studio needed (GitHub Actions, ~3 min)
-1. Create a **private** GitHub repository and upload all files from this ZIP (make sure `.github/workflows/build-apk.yml` is included).
+1. Upload all files from this ZIP to your **private** GitHub repository (make sure `.github/workflows/build-apk.yml` is included).
 2. Open the repository's **Actions** tab -> select **Build Android APK**.
-3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone.
+3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 10 from Releases).
 
 ### Option B — Android Studio
 1. Open this unzipped folder in Android Studio.
@@ -25,10 +25,11 @@ Upload **woo-aliexpress-importer-1.2.1.zip** in WordPress Admin -> Plugins -> Ad
 ## 4. Connect the app to https://bloominggo.com
 1. Open **AliSync Importer** on your phone and tap the **gear icon**.
 2. Confirm Site URL is `https://bloominggo.com`, enter your WordPress username and Application Password, tap **Test connection**, then **Save**.
-3. Browse AliExpress (sign in once if prompted), tap any product, and tap **Import Draft**.
+3. Browse AliExpress or tap **AMZ** in the top bar for Amazon, open any product, and tap **Import Draft**.
 
 ## Security Notes
 - Uses **HTTPS only** (`usesCleartextTraffic="false"`).
 - WordPress Application Password is stored encrypted using **Android Keystore (EncryptedSharedPreferences)**.
 - No credentials or API keys are hardcoded in the app.
-- The JavaScript capture bridge only runs after you explicitly tap **Import Draft** on an AliExpress product page.
+- Description images stay as CDN links by default to save WordPress hosting storage (controlled by plugin settings).
+- The JavaScript capture bridge only runs after you explicitly tap **Import Draft** on an AliExpress or Amazon product page.

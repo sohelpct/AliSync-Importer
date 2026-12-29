@@ -4,4 +4,6 @@
     <string name="settings_title">WooCommerce Connection</string>
     <string name="import_draft">Import Draft</string>
     <string name="importing">Importing...</string>
+    <string name="switch_to_amazon">AMZ</string>
+    <string name="switch_to_aliexpress">ALX</string>
 </resources>

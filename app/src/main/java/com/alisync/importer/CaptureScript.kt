@@ -4,15 +4,57 @@ object CaptureScript {
     val JS: String = """
 (function(){
   var sent = false;
-  function finish(payload, html) {
+  var host = String(location.hostname || "").toLowerCase();
+  var isAmz = /(^|\.)amazon\.(com|ca|com\.mx|com\.br|co\.uk|de|fr|it|es|nl|se|pl|be|ie|co\.za|in|co\.jp|com\.au|sg|ae|sa|eg|com\.tr|cn)${'$'}/i.test(host);
+
+  function finishRaw(obj) {
     if (sent) return;
     sent = true;
     try {
-      AndroidBridge.onCaptured(JSON.stringify({ url: location.href, payload: payload, html: html }));
+      AndroidBridge.onCaptured(JSON.stringify(obj));
     } catch (e) {
       AndroidBridge.onCaptureError(String(e && e.message ? e.message : e));
     }
   }
+  function finish(payload, html) {
+    finishRaw({ source: "aliexpress", url: location.href, payload: payload, html: html });
+  }
+
+  /* ---------------- Amazon capture (exact v1.11.0 desktop flow) ---------------- */
+  if (isAmz) {
+    function amzSlim() {
+      var d = document.documentElement.cloneNode(true);
+      d.querySelectorAll("script").forEach(function(s) {
+        if (!/colorImages|dimensionValuesDisplayData|variationValues|parentAsin/.test(s.textContent || "")) s.remove();
+      });
+      d.querySelectorAll("style,svg,noscript,iframe,link,video,canvas").forEach(function(n) { n.remove(); });
+      var html = d.outerHTML
+        .replace(/ (?:data-csa|data-a-popover|data-a-dynamic-image|data-action|data-thumb|data-ux|data-feature|data-dp|data-card)[a-z0-9-]*="[^"]*"/g, "")
+        .replace(/<!--[\s\S]*?-->/g, "");
+      var safeUrl = String(location.href || "").replace(/[<>"\r\n]/g, "");
+      return "<!-- saved from url=(0000)" + safeUrl + " -->\n" + html;
+    }
+    var amzH = Math.max((document.body && document.body.scrollHeight) || 0, 2600);
+    try { window.scrollTo(0, amzH * 0.55); } catch (e) {}
+    setTimeout(function() {
+      try { window.scrollTo(0, amzH); } catch (e) {}
+      setTimeout(function() {
+        try { window.scrollTo(0, 0); } catch (e) {}
+        if (!document.querySelector("#voyager-ns-desktop-side-sheet-content table")) {
+          var b = Array.prototype.filter.call(document.querySelectorAll("a,button,span"), function(e) {
+            return (e.textContent || "").trim() === "See all product specifications";
+          }).pop();
+          if (b) { try { b.click(); } catch (err) {} }
+        }
+        setTimeout(function() {
+          finishRaw({ source: "amazon", url: location.href, html: amzSlim() });
+        }, 1600);
+      }, 1000);
+    }, 1000);
+    return;
+  }
+
+  /* ---------------- AliExpress capture ---------------- */
   function clean(s) {
     return String(s || "").replace(/[\u200E\u200F\u00A0]/g, " ").replace(/\s+/g, " ").trim();
   }
@@ -111,6 +153,7 @@ object CaptureScript {
     return null;
   }
   function getStructuredState() {
+    var dc = (window._d_c_ && window._d_c_.DCData && typeof window._d_c_.DCData === "object") ? window._d_c_.DCData : null;
     var globals = [
       window.runParams,
       window._init_data_,
@@ -118,7 +161,8 @@ object CaptureScript {
       window.__INIT_DATA__,
       window.__INITIAL_STATE__,
       window.__NEXT_DATA__,
-      window.pageData
+      window.pageData,
+      dc
     ];
     for (var g = 0; g < globals.length; g++) {
       var obj = globals[g];
@@ -129,11 +173,11 @@ object CaptureScript {
       if (nested) return nested;
     }
     var scripts = document.querySelectorAll("script:not([src])");
-    var markers = ["window.runParams =", "window.runParams=", "_init_data_ =", "_init_data_=", "__AER_DATA__ =", "__AER_DATA__=", "data:"];
+    var markers = ["window.runParams =", "window.runParams=", "_init_data_ =", "_init_data_=", "__AER_DATA__ =", "__AER_DATA__=", "DCData =", "DCData=", "data:"];
     for (var s = 0; s < scripts.length; s++) {
       var txt = scripts[s].textContent || "";
       if (txt.length < 40) continue;
-      if (txt.indexOf("productInfoComponent") < 0 && txt.indexOf("skuComponent") < 0 && txt.indexOf("imagePathList") < 0 && txt.indexOf("skuModule") < 0 && txt.indexOf("priceModule") < 0) continue;
+      if (txt.indexOf("productInfoComponent") < 0 && txt.indexOf("skuComponent") < 0 && txt.indexOf("imagePathList") < 0 && txt.indexOf("skuModule") < 0 && txt.indexOf("priceModule") < 0 && txt.indexOf("skuPriceList") < 0) continue;
       for (var m = 0; m < markers.length; m++) {
         var parsed = extractJsonAfter(txt, markers[m]);
         if (parsed) {
@@ -215,7 +259,6 @@ object CaptureScript {
       if (isStrikethrough(el)) continue;
       var ctx = String((el.parentElement && el.parentElement.textContent) || "").toLowerCase();
       if (/coupon|delay|refund|shipping|save\s*\${'$'}|\boff\b|\bcoins\b|\bper\s+month\b|\binstallment\b/.test(ctx) && raw.length < ctx.length && ctx.length < 90) {
-        // Still allow if this element itself is very large (main price beside a promo badge).
         if (maxFontSize(el) < 18) continue;
       }
       var rect;
@@ -230,7 +273,6 @@ object CaptureScript {
       }
     }
     if (bestPrice > 0) return bestPrice;
-    // Last resort: scan top portion of visible page text before Reviews / More to love.
     try {
       var bodyText = String((document.body && document.body.innerText) || "");
       var cut = bodyText.search(/\b(Reviews|Customer Reviews|More to love|Specifications|Item guides)\b/i);
@@ -300,7 +342,7 @@ object CaptureScript {
     return null;
   }
   function getDescHtml() {
-    var roots = document.querySelectorAll('#product-description, [data-pl="product-description"], [class*="description--product-description"], [class*="description--origin-part"], [class*="detail-desc-decorate-richtext"], #nav-description, [class*="pdp-description"], [class*="desc--container"]');
+    var roots = document.querySelectorAll('#product-description, [data-pl="product-description"], [class*="description--product-description"], [class*="description--origin-part"], [class*="detail-desc-decorate-richtext"], #nav-description, [class*="pdp-description"], [class*="desc--container"], [class*="detail-desc"]');
     var best = "";
     function consider(raw) {
       var h = promoteDescImages(stripJunk(raw));
@@ -329,7 +371,45 @@ object CaptureScript {
       if (root.querySelectorAll) root.querySelectorAll("*").forEach(check);
       if (!best) consider(root.innerHTML);
     });
+    if (!best && window._d_c_ && window._d_c_.DCData && window._d_c_.DCData.detailDesc) {
+      consider(String(window._d_c_.DCData.detailDesc));
+    }
     return best;
+  }
+  var extraPopupSpecs = {};
+  var popupOpened = false;
+  function collectSpecsFromRoot(root, target) {
+    if (!root || !root.querySelectorAll) return;
+    function put(k, v) {
+      k = clean(k).replace(/:${'$'}/, "");
+      v = clean(v);
+      if (k && v && k.length < 80 && v.length < 240 && !target[k] && !/^(customer reviews|choice|ships from|free shipping|high-concerned chemical)${'$'}/i.test(k)) {
+        target[k] = v;
+      }
+    }
+    root.querySelectorAll('[class*="specification--prop"], [class*="prop--item"], [class*="spec--item"], [class*="attribute--item"], [class*="detail--item"]').forEach(function(p) {
+      var k = (p.querySelector('[class*="specification--title"], [class*="title"], [class*="name"], [class*="label"]') || {}).textContent;
+      var v = (p.querySelector('[class*="specification--desc"], [class*="desc"], [class*="value"]') || {}).textContent;
+      put(k, v);
+    });
+    root.querySelectorAll('table tr').forEach(function(tr) {
+      var cells = tr.querySelectorAll("th, td");
+      for (var i = 0; i + 1 < cells.length; i += 2) { put(cells[i].textContent, cells[i + 1].textContent); }
+    });
+    root.querySelectorAll('dl').forEach(function(dl) {
+      var dts = dl.querySelectorAll("dt"), dds = dl.querySelectorAll("dd");
+      for (var i = 0; i < dts.length && i < dds.length; i++) { put(dts[i].textContent, dds[i].textContent); }
+    });
+  }
+  function harvestOpenPopups() {
+    document.querySelectorAll('[role="dialog"], [class*="drawer"], [class*="popup"], [class*="sheet"], [class*="modal"]').forEach(function(box) {
+      var heading = clean((box.querySelector('h1,h2,h3,h4,[class*="title"],[class*="header"]') || {}).textContent || "");
+      if (/spec|detail|attribut|parameter|overview|characteristic/i.test(heading) || box.querySelector('[class*="specification"], [class*="prop--item"]')) {
+        collectSpecsFromRoot(box, extraPopupSpecs);
+        var closeBtn = box.querySelector('[aria-label*="close" i], [class*="close"], button[class*="close"]');
+        if (closeBtn) { try { closeBtn.click(); } catch (e) {} }
+      }
+    });
   }
   function expandCollapsedSections() {
     try {
@@ -356,6 +436,19 @@ object CaptureScript {
           try { el.click(); } catch (e) {}
         }
       });
+      if (!popupOpened) {
+        var specRows = document.querySelectorAll('[class*="spec"] [class*="more"], [class*="attribute"] [class*="more"], [class*="product-prop"], [data-pl*="spec"] button, [class*="specifications"] button');
+        for (var i = 0; i < specRows.length; i++) {
+          var el = specRows[i];
+          var t = clean(el.textContent || "");
+          if (/spec|detail|item specifics|attribute|parameter|see all|view more/i.test(t) || el.matches('[class*="spec"] [class*="more"], [class*="attribute"] [class*="more"]')) {
+            popupOpened = true;
+            try { el.click(); } catch (e) {}
+            setTimeout(harvestOpenPopups, 350);
+            break;
+          }
+        }
+      }
     } catch (e) {}
   }
   function capture() {
@@ -365,7 +458,6 @@ object CaptureScript {
     var idm = location.pathname.match(/\/(?:item|i)\/(\d{6,20})/);
     var itemId = idm ? idm[1] : String((rp.productInfoComponent && rp.productInfoComponent.id) || (rp.actionModule && rp.actionModule.productId) || (rp.commonModule && rp.commonModule.productId) || (rp.metaDataComponent && rp.metaDataComponent.productId) || "");
 
-    // Title: strictly skip empty or generic placeholders across desktop + mobile.
     var titleCandidates = [];
     if (rp.productInfoComponent && rp.productInfoComponent.subject) titleCandidates.push(rp.productInfoComponent.subject);
     if (rp.titleModule && rp.titleModule.subject) titleCandidates.push(rp.titleModule.subject);
@@ -400,7 +492,6 @@ object CaptureScript {
       if (cand) { title = cand; break; }
     }
 
-    // Price: check state (*Component & *Module), script JSON keys, JSON-LD, CSS selectors, meta tags, visual font-size scanner.
     var price = 0;
     var pComp = rp.priceComponent || rp.priceModule || null;
     if (pComp) {
@@ -447,7 +538,6 @@ object CaptureScript {
     }
     if (!price) price = scanVisualPrice();
 
-    // Images: state, DCData, JSON-LD, gallery/swiper/carousel, og:image.
     var images = [], seen = {}, seenKf = {};
     function addImg(u, im) {
       if (im) {
@@ -489,8 +579,7 @@ object CaptureScript {
     var ogImg = (document.querySelector('meta[property="og:image"]') || {}).content;
     if (ogImg) addImg(ogImg, null);
 
-    // Specs: state + desktop & mobile tables/lists.
-    var specs = {};
+    var specs = Object.assign({}, extraPopupSpecs);
     function addSpec(k, v) {
       k = clean(k).replace(/:${'$'}/, "");
       v = clean(v);
@@ -508,7 +597,6 @@ object CaptureScript {
       for (var i = 0; i + 1 < cells.length; i += 2) { addSpec(cells[i].textContent, cells[i + 1].textContent); }
     });
 
-    // Category breadcrumbs.
     var cat = [];
     if (rp.breadcrumbComponent && Array.isArray(rp.breadcrumbComponent.pathList)) {
       rp.breadcrumbComponent.pathList.forEach(function(it) {
@@ -524,7 +612,6 @@ object CaptureScript {
     }
     if (!cat.length && ld.breadcrumbs.length) cat = ld.breadcrumbs.slice();
 
-    // Brand & Store name.
     var store = clean((rp.sellerComponent && rp.sellerComponent.storeName) || (rp.storeModule && rp.storeModule.storeName) || (document.querySelector('[class*="store-detail--storeName"], [class*="store-info--name"], [class*="storeName"]') || {}).textContent || "");
     var brand = specs["Brand Name"] || specs["Brand"] || (ldProd.brand && (ldProd.brand.name || ldProd.brand)) || "";
     brand = clean(brand);
@@ -537,7 +624,6 @@ object CaptureScript {
       if (tm && !/^(NEW|HOT|USB|LED|LCD|DIY|OEM|PRO|MAX|MINI|FAST|FREE|MEN|WOMEN|KIDS)${'$'}/.test(tm[1])) brand = tm[1];
     }
 
-    // Variations: prefer exact SKU matrix (*Component or *Module), fall back to desktop & mobile DOM swatches.
     var attrs = {}, items = [], selected = {};
     var skuComp = rp.skuComponent || rp.skuModule || rp;
     var props = skuComp.productSKUPropertyList || [];
@@ -627,6 +713,7 @@ object CaptureScript {
     }
 
     return {
+      source: "aliexpress",
       item_id: itemId,
       url: location.href,
       title: title,
@@ -644,10 +731,11 @@ object CaptureScript {
   function merge(a, b) {
     var imgs = [], s = {};
     (a.images || []).concat(b.images || []).forEach(function(u) { if (u && !s[u]) { s[u] = 1; imgs.push(u); } });
-    var specs = Object.assign({}, a.specifics || {}, b.specifics || {});
+    var specs = Object.assign({}, a.specifics || {}, b.specifics || {}, extraPopupSpecs);
     var desc = ((b.description_html || "").length >= (a.description_html || "").length) ? b.description_html : a.description_html;
     var vars = ((b.variations && b.variations.items && b.variations.items.length) >= (a.variations && a.variations.items && a.variations.items.length)) ? b.variations : a.variations;
     return {
+      source: "aliexpress",
       item_id: a.item_id || b.item_id || "",
       url: b.url || a.url || location.href,
       title: a.title || b.title || "",
@@ -684,9 +772,11 @@ object CaptureScript {
       try { window.scrollTo(0, h * 0.9); } catch (e) {}
       setTimeout(function() {
         expandCollapsedSections();
+        harvestOpenPopups();
         var s3 = capture();
         try { window.scrollTo(0, origY); } catch (e) {}
         setTimeout(function() {
+          harvestOpenPopups();
           var finalSnap = capture();
           var merged = merge(merge(initial, s1), merge(merge(s2, s3), finalSnap));
           finish(merged, slimHtml(merged));

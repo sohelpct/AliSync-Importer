@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var txtTitle: TextView
+    private lateinit var btnStoreSwitch: MaterialButton
     private lateinit var progressBar: ProgressBar
     private lateinit var fabImport: ExtendedFloatingActionButton
     private lateinit var statusCard: MaterialCardView
@@ -65,6 +66,8 @@ class MainActivity : AppCompatActivity() {
     private var mobileDone = false
     @Volatile
     private var desktopDone = false
+    @Volatile
+    private var currentImportSource = "aliexpress"
     private var isImporting = false
     private var lastEditUrl = ""
     @Volatile
@@ -75,6 +78,8 @@ class MainActivity : AppCompatActivity() {
 
     private val productRegex = Regex("^/(?:item|i)/\\d{6,20}", RegexOption.IGNORE_CASE)
     private val aliHostRegex = Regex("(^|\\.)aliexpress\\.(com|us|ru|fr|es|it|de|nl|pl|pt|com\\.br|co\\.kr|co\\.jp)$", RegexOption.IGNORE_CASE)
+    private val amzHostRegex = Regex("(^|\\.)amazon\\.(com|ca|com\\.mx|com\\.br|co\\.uk|de|fr|it|es|nl|se|pl|be|ie|co\\.za|in|co\\.jp|com\\.au|sg|ae|sa|eg|com\\.tr|cn)$", RegexOption.IGNORE_CASE)
+    private val amzProductRegex = Regex("/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})", RegexOption.IGNORE_CASE)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         val topBar = findViewById<View>(R.id.topBar)
         webView = findViewById(R.id.webView)
         txtTitle = findViewById(R.id.txtTitle)
+        btnStoreSwitch = findViewById(R.id.btnStoreSwitch)
         progressBar = findViewById(R.id.progressBar)
         fabImport = findViewById(R.id.fabImport)
         statusCard = findViewById(R.id.statusCard)
@@ -106,6 +112,17 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener {
             if (webView.canGoBack()) webView.goBack() else finish()
+        }
+        btnStoreSwitch.setOnClickListener {
+            if (isAmazonUrl(webView.url)) {
+                webView.loadUrl("https://m.aliexpress.com/")
+                btnStoreSwitch.text = getString(R.string.switch_to_amazon)
+                txtTitle.text = "AliExpress"
+            } else {
+                webView.loadUrl("https://www.amazon.com/")
+                btnStoreSwitch.text = getString(R.string.switch_to_aliexpress)
+                txtTitle.text = "Amazon"
+            }
         }
         findViewById<ImageButton>(R.id.btnRefresh).setOnClickListener { webView.reload() }
         findViewById<ImageButton>(R.id.btnSettings).setOnClickListener {
@@ -227,7 +244,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                txtTitle.text = title?.takeIf { it.isNotBlank() } ?: "AliExpress"
+                val fallback = if (isAmazonUrl(view?.url)) "Amazon" else "AliExpress"
+                txtTitle.text = title?.takeIf { it.isNotBlank() } ?: fallback
             }
         }
 
@@ -242,7 +260,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     return false
                 }
-                // Block non-http app schemes cleanly so AliExpress doesn't kick user out of the browser.
+                // Block non-http app schemes cleanly so AliExpress/Amazon don't kick user out of the browser.
                 return true
             }
 
@@ -263,7 +281,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun isProductUrl(url: String?): Boolean {
+    private fun isAliExpressUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val host = Uri.parse(url).host?.lowercase().orEmpty()
+        return aliHostRegex.containsMatchIn(host)
+    }
+
+    private fun isAmazonUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val host = Uri.parse(url).host?.lowercase().orEmpty()
+        return amzHostRegex.containsMatchIn(host)
+    }
+
+    private fun isAliExpressProductUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val uri = Uri.parse(url)
         val host = uri.host?.lowercase().orEmpty()
@@ -271,8 +301,24 @@ class MainActivity : AppCompatActivity() {
         return aliHostRegex.containsMatchIn(host) && productRegex.containsMatchIn(path)
     }
 
+    private fun isAmazonProductUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = Uri.parse(url)
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty()
+        return amzHostRegex.containsMatchIn(host) && amzProductRegex.containsMatchIn(path)
+    }
+
+    private fun isProductUrl(url: String?): Boolean =
+        isAliExpressProductUrl(url) || isAmazonProductUrl(url)
+
     private fun updateFabVisibility(url: String?) {
         runOnUiThread {
+            if (isAmazonUrl(url)) {
+                btnStoreSwitch.text = getString(R.string.switch_to_aliexpress)
+            } else if (isAliExpressUrl(url)) {
+                btnStoreSwitch.text = getString(R.string.switch_to_amazon)
+            }
             if (isProductUrl(url)) {
                 fabImport.visibility = View.VISIBLE
             } else if (!isImporting) {
@@ -315,7 +361,8 @@ class MainActivity : AppCompatActivity() {
     private fun cleanFallbackTitle(raw: String?): String {
         var t = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
         t = t.replace(Regex("\\s*[-|]\\s*AliExpress(?:\\s+\\d+)?\\s*$", RegexOption.IGNORE_CASE), "").trim()
-        if (t.length < 4 || t.equals("AliExpress", ignoreCase = true)) return ""
+        t = t.replace(Regex("\\s*[-|:]\\s*Amazon(?:\\.[a-z.]+)?\\s*$", RegexOption.IGNORE_CASE), "").trim()
+        if (t.length < 4 || t.equals("AliExpress", ignoreCase = true) || t.equals("Amazon", ignoreCase = true)) return ""
         return t
     }
 
@@ -344,7 +391,19 @@ class MainActivity : AppCompatActivity() {
     private fun buildDesktopProductUrl(currentUrl: String): String {
         val uri = Uri.parse(currentUrl)
         val host = uri.host?.lowercase().orEmpty()
-        val idMatch = Regex("/(?:item|i)/(\\d{6,20})").find(uri.path.orEmpty()) ?: return currentUrl
+        val path = uri.path.orEmpty()
+        if (amzHostRegex.containsMatchIn(host)) {
+            val asinMatch = amzProductRegex.find(path) ?: return currentUrl
+            val asin = asinMatch.groupValues[1].uppercase()
+            val desktopHost = when {
+                host.startsWith("m.") -> "www." + host.removePrefix("m.")
+                host.startsWith("smile.") -> "www." + host.removePrefix("smile.")
+                host.startsWith("www.") -> host
+                else -> "www.$host"
+            }
+            return "https://$desktopHost/dp/$asin"
+        }
+        val idMatch = Regex("/(?:item|i)/(\\d{6,20})").find(path) ?: return currentUrl
         val id = idMatch.groupValues[1]
         val desktopHost = when {
             host.endsWith("aliexpress.us") -> "www.aliexpress.us"
@@ -549,10 +608,12 @@ class MainActivity : AppCompatActivity() {
         }
         val currentUrl = webView.url
         if (!isProductUrl(currentUrl) || currentUrl == null) {
-            showStatus("Open an AliExpress product page first.", isError = true, editUrl = "")
+            showStatus("Open an AliExpress or Amazon product page first.", isError = true, editUrl = "")
             return
         }
 
+        val isAmz = isAmazonProductUrl(currentUrl)
+        currentImportSource = if (isAmz) "amazon" else "aliexpress"
         lastPageTitle = cleanFallbackTitle(webView.title ?: txtTitle.text?.toString())
         isImporting = true
         mobileCaptureJson = null
@@ -560,11 +621,27 @@ class MainActivity : AppCompatActivity() {
         mobileDone = false
         desktopDone = false
         importSubmitted.set(false)
-        mobileArmed.set(true)
         fabImport.isEnabled = false
         fabImport.text = getString(R.string.importing)
-        showStatus("Reading full desktop variants, attributes & description images...", isError = false, editUrl = "")
 
+        if (isAmz) {
+            val host = Uri.parse(currentUrl).host?.lowercase().orEmpty()
+            val needsDesktop = host.startsWith("m.") || host.startsWith("smile.") || !host.startsWith("www.")
+            showStatus("Reading Amazon variants, side-sheet specs, sustainability & description...", isError = false, editUrl = "")
+            if (needsDesktop) {
+                mobileArmed.set(false)
+                mobileDone = true
+                startDesktopCapture(currentUrl)
+            } else {
+                mobileArmed.set(true)
+                desktopDone = true
+                webView.evaluateJavascript(CaptureScript.JS, null)
+            }
+            return
+        }
+
+        mobileArmed.set(true)
+        showStatus("Reading full AliExpress variants, specs & description images...", isError = false, editUrl = "")
         webView.evaluateJavascript(CaptureScript.JS, null)
         if (currentUrl.contains("://m.aliexpress.", ignoreCase = true) || !currentUrl.contains("://www.aliexpress.", ignoreCase = true)) {
             startDesktopCapture(currentUrl)
@@ -577,31 +654,58 @@ class MainActivity : AppCompatActivity() {
         if (!mobileDone || !desktopDone) return
         if (!importSubmitted.compareAndSet(false, true)) return
 
-        val mergedJson = mergePayloads(mobileCaptureJson, desktopCaptureJson, lastPageTitle)
+        val isAmz = currentImportSource == "amazon"
+        val uploadJson = if (isAmz) {
+            val raw = desktopCaptureJson?.takeIf { it.isNotBlank() } ?: mobileCaptureJson
+            if (raw.isNullOrBlank()) {
+                finishImport("Could not read this Amazon product page. Wait for it to load and try again.", isError = true, editUrl = "")
+                return
+            }
+            try {
+                val obj = JSONObject(raw)
+                // Keep Amazon payload free of wcalx-captured so PHP parses the real slim DOM cleanly.
+                obj.remove("payload")
+                obj.put("source", "amazon")
+                obj.toString()
+            } catch (_: Exception) {
+                raw
+            }
+        } else {
+            mergePayloads(mobileCaptureJson, desktopCaptureJson, lastPageTitle)
+        }
+
         val site = prefs.siteUrl
         val user = prefs.username
         val pass = prefs.appPassword
         val runAi = prefs.runAiImmediately
 
-        val (varCount, specCount, descImgCount) = try {
-            val p = JSONObject(mergedJson).optJSONObject("payload")
-            val vc = p?.optJSONObject("variations")?.optJSONArray("items")?.length() ?: 0
-            val sc = p?.optJSONObject("specifics")?.length() ?: 0
-            val dc = countImgTags(p?.optString("description_html").orEmpty())
-            Triple(vc, sc, dc)
-        } catch (_: Exception) {
+        val (fallbackVarCount, fallbackSpecCount, fallbackDescImgCount) = if (isAmz) {
             Triple(0, 0, 0)
+        } else {
+            try {
+                val p = JSONObject(uploadJson).optJSONObject("payload")
+                val vc = p?.optJSONObject("variations")?.optJSONArray("items")?.length() ?: 0
+                val sc = p?.optJSONObject("specifics")?.length() ?: 0
+                val dc = countImgTags(p?.optString("description_html").orEmpty())
+                Triple(vc, sc, dc)
+            } catch (_: Exception) {
+                Triple(0, 0, 0)
+            }
         }
 
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             destroyDesktopWebView()
-            showStatus("Uploading $varCount variant(s), $specCount spec(s), $descImgCount desc image(s)...", isError = false, editUrl = "")
+            if (isAmz) {
+                showStatus("Uploading Amazon product (variants, specs, sustainability & description)...", isError = false, editUrl = "")
+            } else {
+                showStatus("Uploading $fallbackVarCount variant(s), $fallbackSpecCount spec(s), $fallbackDescImgCount desc image(s)...", isError = false, editUrl = "")
+            }
         }
 
         executor.execute {
             val client = WpClient(site, user, pass)
-            val res = client.importDraft(mergedJson)
+            val res = client.importDraft(uploadJson)
             if (!res.ok) {
                 finishImport(res.message, isError = true, editUrl = "")
                 return@execute
@@ -611,6 +715,9 @@ class MainActivity : AppCompatActivity() {
                 return@execute
             }
 
+            val finalVars = res.data?.optInt("variations", fallbackVarCount) ?: fallbackVarCount
+            val finalSpecs = res.data?.optInt("specs_count", fallbackSpecCount) ?: fallbackSpecCount
+            val srcName = if ((res.data?.optString("source") ?: currentImportSource) == "amazon") "Amazon" else "AliExpress"
             var summary = res.message
             if (res.imageToken.isNotBlank()) {
                 var finishedImages = false
@@ -625,13 +732,13 @@ class MainActivity : AppCompatActivity() {
                             Thread.sleep(1500)
                             continue
                         }
-                        summary = "Saved draft (some images skipped: ${step.message})."
+                        summary = "Saved $srcName draft (some images skipped: ${step.message})."
                         break
                     }
                     retries = 0
                     if (step.finished) {
                         finishedImages = true
-                        summary = "Saved draft with $varCount variant(s), $specCount spec(s), ${step.copied} image(s)."
+                        summary = "Saved $srcName draft with $finalVars variant(s), $finalSpecs spec(s), ${step.copied} image(s)."
                     } else {
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
@@ -648,12 +755,12 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                showStatus("$summary Running AI rewrite...", isError = false, editUrl = res.editUrl)
+                showStatus("$summary Running Draft AI SEO...", isError = false, editUrl = res.editUrl)
             }
 
             val aiRes = client.triggerAi(res.productId)
             val finalMsg = if (aiRes.ok) {
-                "$summary AI rewrite done."
+                "$summary Draft AI SEO done."
             } else {
                 "$summary (AI: ${aiRes.message.ifBlank { "queued" }})"
             }
