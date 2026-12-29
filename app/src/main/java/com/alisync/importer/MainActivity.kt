@@ -12,8 +12,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -73,6 +76,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var lastPageTitle = ""
 
+    private val mobileUserAgent =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
+
     private val desktopUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -114,6 +120,9 @@ class MainActivity : AppCompatActivity() {
             if (webView.canGoBack()) webView.goBack() else finish()
         }
         btnStoreSwitch.setOnClickListener {
+            statusCard.visibility = View.GONE
+            webView.stopLoading()
+            CookieManager.getInstance().flush()
             if (isAmazonUrl(webView.url)) {
                 webView.loadUrl("https://m.aliexpress.com/")
                 btnStoreSwitch.text = getString(R.string.switch_to_amazon)
@@ -224,6 +233,10 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            mediaPlaybackRequiresUserGesture = false
+            cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
             allowContentAccess = false
             allowUniversalAccessFromFileURLs = false
@@ -232,7 +245,7 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
             builtInZoomControls = true
             displayZoomControls = false
-            userAgentString = userAgentString.replace("; wv", "")
+            userAgentString = mobileUserAgent
         }
 
         webView.addJavascriptInterface(Bridge(), "AndroidBridge")
@@ -277,6 +290,37 @@ class MainActivity : AppCompatActivity() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 updateFabVisibility(url)
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "Page failed to load"
+                    showStatus("Could not load page: $desc. Tap refresh to try again.", isError = true, editUrl = "")
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true) {
+                    val code = errorResponse?.statusCode ?: 0
+                    if (code >= 400) {
+                        showStatus("Site returned HTTP $code. Tap refresh or wait a moment.", isError = true, editUrl = "")
+                    }
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                showStatus("Browser view stopped unexpectedly. Tap refresh to reload.", isError = true, editUrl = "")
+                return true
             }
         }
     }
@@ -549,6 +593,10 @@ class MainActivity : AppCompatActivity() {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(false)
+                mediaPlaybackRequiresUserGesture = false
+                cacheMode = WebSettings.LOAD_DEFAULT
                 allowFileAccess = false
                 allowContentAccess = false
                 allowUniversalAccessFromFileURLs = false
@@ -580,6 +628,28 @@ class MainActivity : AppCompatActivity() {
                     }
                 }, 2200L)
             }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true && desktopArmed.compareAndSet(true, false)) {
+                    desktopDone = true
+                    runOnUiThread { destroyDesktopWebView() }
+                    maybeSubmitMergedImport()
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                if (desktopArmed.compareAndSet(true, false)) {
+                    desktopDone = true
+                    runOnUiThread { destroyDesktopWebView() }
+                    maybeSubmitMergedImport()
+                }
+                return true
+            }
         }
 
         // Insert behind mainContent so user never sees the desktop WebView, yet it lays out & scrolls normally.
@@ -594,7 +664,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         desktopTimeoutRunnable = timeout
-        mainHandler.postDelayed(timeout, 26000L)
+        mainHandler.postDelayed(timeout, 30000L)
 
         wv.loadUrl(desktopUrl)
     }
@@ -625,18 +695,12 @@ class MainActivity : AppCompatActivity() {
         fabImport.text = getString(R.string.importing)
 
         if (isAmz) {
-            val host = Uri.parse(currentUrl).host?.lowercase().orEmpty()
-            val needsDesktop = host.startsWith("m.") || host.startsWith("smile.") || !host.startsWith("www.")
+            // Amazon serves mobile HTML at www.amazon.com when the visible UA is mobile,
+            // so always run hidden desktop capture and keep the visible page as fallback.
             showStatus("Reading Amazon variants, side-sheet specs, sustainability & description...", isError = false, editUrl = "")
-            if (needsDesktop) {
-                mobileArmed.set(false)
-                mobileDone = true
-                startDesktopCapture(currentUrl)
-            } else {
-                mobileArmed.set(true)
-                desktopDone = true
-                webView.evaluateJavascript(CaptureScript.JS, null)
-            }
+            mobileArmed.set(true)
+            webView.evaluateJavascript(CaptureScript.JS, null)
+            startDesktopCapture(currentUrl)
             return
         }
 
@@ -656,7 +720,15 @@ class MainActivity : AppCompatActivity() {
 
         val isAmz = currentImportSource == "amazon"
         val uploadJson = if (isAmz) {
-            val raw = desktopCaptureJson?.takeIf { it.isNotBlank() } ?: mobileCaptureJson
+            val dRaw = desktopCaptureJson?.takeIf { it.isNotBlank() }
+            val mRaw = mobileCaptureJson?.takeIf { it.isNotBlank() }
+            val hasDesktopSignals = dRaw != null && (
+                dRaw.contains("voyager-ns-desktop-side-sheet-content") ||
+                    dRaw.contains("colorImages") ||
+                    dRaw.contains("parentAsin") ||
+                    dRaw.length > 5000
+                )
+            val raw = if (hasDesktopSignals) dRaw else (dRaw ?: mRaw)
             if (raw.isNullOrBlank()) {
                 finishImport("Could not read this Amazon product page. Wait for it to load and try again.", isError = true, editUrl = "")
                 return

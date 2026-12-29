@@ -1,6 +1,8 @@
-# AliSync Importer — Android Companion App (v2.0.0, build 10)
+# AliSync Importer — Android Companion App (v2.0.0, build 11)
 
-Browse **AliExpress** and **Amazon** right on your Android phone (switch stores anytime using the **AMZ / ALX** button in the top bar). Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures gallery images, **all variants & swatch prices**, full specifications (including Amazon side-sheet & sustainability and AliExpress popup specs), and CDN-linked description images, sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads gallery/variant images in chunks, and runs **Draft AI SEO v2.1.0**.
+Browse **AliExpress** and **Amazon** right on your Android phone (switch stores anytime using the **AMZ / ALX** button in the top bar). Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures gallery images, **all variants & swatch prices** (including AliExpress mobile live swatch scanning), full specifications (including Amazon side-sheet & sustainability and AliExpress popup specs), and CDN-linked description images, sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads gallery/variant images in chunks, and runs **Draft AI SEO v2.1.0**.
+
+Build 11 fixes AliExpress mobile layout parsing (title, price, swatches, specs drawer, `#detail_top_desc` CDN description images) and fixes Amazon page loading (clean Chrome UA, hardware acceleration, WebView error messages, and reliable desktop capture even on `www.amazon.com`).
 
 ## 1. Update WordPress plugin first
 Upload **woo-product-importer-2.0.0.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, and replace the older version.
@@ -15,7 +17,7 @@ Upload **woo-product-importer-2.0.0.zip** in WordPress Admin -> Plugins -> Add N
 ### Option A — No Android Studio needed (GitHub Actions, ~3 min)
 1. Upload all files from this ZIP to your **private** GitHub repository (make sure `.github/workflows/build-apk.yml` is included).
 2. Open the repository's **Actions** tab -> select **Build Android APK**.
-3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 10 from Releases).
+3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 11 from Releases).
 
 ### Option B — Android Studio
 1. Open this unzipped folder in Android Studio.
