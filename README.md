@@ -1,8 +1,8 @@
-# AliSync Importer — Android Companion App (v2.0.0, build 12)
+# AliSync Importer — Android Companion App (v2.0.0, build 13)
 
 Browse **AliExpress** and **Amazon** right on your Android phone (switch stores anytime using the **AMZ / ALX** button in the top bar). Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures gallery images, **variants & swatch prices** (Amazon automatically stays around 30 variants by dropping higher-priced colors/styles while preserving **all sizes**), full specifications, CDN-linked description images, and **external product gallery videos** for the Video tab, sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads gallery/variant images in chunks, and runs **Draft AI SEO v2.1.0**.
 
-Build 12 adds external CDN product gallery video capture (AliExpress & Amazon), smart ~30-variant Amazon capping (preserving all sizes), auto-assigned brand/category with `Others` fallback, and improved BD Product Tabs auto-fill.
+Build 13 fixes Amazon gallery video detection for `vse-vms-transcoding-artifact` MP4 URLs (filenames with dots like `default.jobtemplate.mp4.480.mp4`), skips customer review videos, and syncs product URL slugs to the AI-generated title on drafts.
 
 ## 1. Update WordPress plugin first
 Upload **woo-product-importer-2.0.0.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, and replace the older version.
@@ -17,7 +17,7 @@ Upload **woo-product-importer-2.0.0.zip** in WordPress Admin -> Plugins -> Add N
 ### Option A — No Android Studio needed (GitHub Actions, ~3 min)
 1. Upload all files from this ZIP to your **private** GitHub repository (make sure `.github/workflows/build-apk.yml` is included).
 2. Open the repository's **Actions** tab -> select **Build Android APK**.
-3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 12 from Releases).
+3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 13 from Releases).
 
 ### Option B — Android Studio
 1. Open this unzipped folder in Android Studio.
