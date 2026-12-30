@@ -491,6 +491,12 @@ class MainActivity : AppCompatActivity() {
             if (merged.optString("item_id").isBlank() && mPay.optString("item_id").isNotBlank()) {
                 merged.put("item_id", mPay.optString("item_id"))
             }
+            if (merged.optString("video_url").isBlank() && mPay.optString("video_url").isNotBlank()) {
+                merged.put("video_url", mPay.optString("video_url"))
+            }
+            if (merged.optString("video_poster").isBlank() && mPay.optString("video_poster").isNotBlank()) {
+                merged.put("video_poster", mPay.optString("video_poster"))
+            }
 
             // Category: prefer non-empty desktop, else mobile.
             val dCat = dPay.optJSONArray("category")
@@ -788,8 +794,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             val finalVars = res.data?.optInt("variations", fallbackVarCount) ?: fallbackVarCount
+            val varsBeforeCap = res.data?.optInt("variations_total_before_cap", finalVars) ?: finalVars
+            val hasVideo = res.data?.optBoolean("has_video", false) ?: false
             val finalSpecs = res.data?.optInt("specs_count", fallbackSpecCount) ?: fallbackSpecCount
             val srcName = if ((res.data?.optString("source") ?: currentImportSource) == "amazon") "Amazon" else "AliExpress"
+            val capNote = if (varsBeforeCap > finalVars) " (trimmed from $varsBeforeCap, all sizes kept)" else ""
+            val vidNote = if (hasVideo) " + Video tab" else ""
             var summary = res.message
             if (res.imageToken.isNotBlank()) {
                 var finishedImages = false
@@ -810,7 +820,7 @@ class MainActivity : AppCompatActivity() {
                     retries = 0
                     if (step.finished) {
                         finishedImages = true
-                        summary = "Saved $srcName draft with $finalVars variant(s), $finalSpecs spec(s), ${step.copied} image(s)."
+                        summary = "Saved $srcName draft with $finalVars variant(s)$capNote, $finalSpecs spec(s), ${step.copied} image(s)$vidNote."
                     } else {
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread

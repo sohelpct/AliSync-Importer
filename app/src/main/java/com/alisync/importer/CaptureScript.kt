@@ -19,15 +19,76 @@ object CaptureScript {
   function finish(payload, html) {
     finishRaw({ source: "aliexpress", url: location.href, payload: payload, html: html });
   }
+  function findVideo(isAmazon) {
+    var url = "", poster = "";
+    function okV(u) {
+      if (!u) return ""; u = String(u).trim(); if (u.indexOf("//") === 0) u = "https:" + u;
+      if (!/^https:\/\//i.test(u) || /\.m3u8(?:\?|${'$'})/i.test(u)) return "";
+      return /^https:\/\/[a-z0-9.-]*(aliexpress-media|alicdn|taobao|alibaba|media-amazon|ssl-images-amazon|amazon)\.com\//i.test(u) ? u : "";
+    }
+    function okP(u) {
+      if (!u) return ""; u = String(u).trim(); if (u.indexOf("//") === 0) u = "https:" + u;
+      return /^https:\/\/[a-z0-9.-]*(aliexpress-media|alicdn|media-amazon|ssl-images-amazon|images-amazon)\.com\//i.test(u) ? u : "";
+    }
+    document.querySelectorAll("video").forEach(function(v) {
+      if (url) return;
+      var s = okV(v.currentSrc || v.getAttribute("src") || "");
+      if (!s) { var sr = v.querySelector("source[src]"); if (sr) s = okV(sr.getAttribute("src") || ""); }
+      if (s) { url = s; poster = okP(v.getAttribute("poster") || ""); }
+    });
+    if (!url) {
+      var scripts = document.querySelectorAll("script");
+      for (var i = 0; i < scripts.length && !url; i++) {
+        var txt = scripts[i].textContent || "";
+        var re = isAmazon
+          ? /https?:\\?\/\\?\/[a-z0-9.-]*media-amazon\.com\\?\/images\\?\/[a-z0-9_\/-]+\.mp4(?:\?[^"'\\\s<)]*)?/i
+          : /https?:\\?\/\\?\/(?:video\.aliexpress-media\.com|cloud\.video\.taobao\.com|gv\.videocdn\.alibaba\.com)\\?\/[^"'\\\s<)]+?\.mp4(?:\?[^"'\\\s<)]*)?/i;
+        var m = txt.match(re);
+        if (m) {
+          var cand = okV(m[0].replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/&amp;/g, "&"));
+          if (cand) {
+            url = cand;
+            var pm = txt.match(/"(?:slateUrl|videoThumbnail|coverUrl|posterUrl|videoPoster)"\s*:\s*"(https?:[^"]+)"/i);
+            if (pm) poster = okP(pm[1].replace(/\\\//g, "/").replace(/\\u0026/gi, "&"));
+          }
+        }
+      }
+    }
+    if (!url && !isAmazon) {
+      try {
+        var rps = [window.runParams, window._init_data_, window.__AER_DATA__];
+        for (var j = 0; j < rps.length && !url; j++) {
+          var o = rps[j]; if (!o) continue;
+          var d = o.data || o;
+          var vc = d.videoComponent || d.videoModule || d.imageComponent || {};
+          var raw = JSON.stringify(vc);
+          var mm = raw.match(/https?:\\?\/\\?\/[^"\s]+?\.mp4(?:\?[^"\s]*)?/i);
+          if (mm) url = okV(mm[0].replace(/\\\//g, "/"));
+          if (url) {
+            var pm2 = raw.match(/"(?:coverUrl|posterUrl|imageUrl)"\s*:\s*"(https?:[^"]+)"/i);
+            if (pm2) poster = okP(pm2[1].replace(/\\\//g, "/"));
+          }
+        }
+      } catch (e) {}
+    }
+    return { video_url: url, video_poster: poster };
+  }
 
-  /* ---------------- Amazon capture (exact v1.11.0 desktop flow) ---------------- */
+  /* ---------------- Amazon capture (exact v1.11.0 desktop flow + video tag) ---------------- */
   if (isAmz) {
-    function amzSlim() {
+    function amzSlim(vid) {
       var d = document.documentElement.cloneNode(true);
       d.querySelectorAll("script").forEach(function(s) {
         if (!/colorImages|dimensionValuesDisplayData|variationValues|parentAsin|imageBlock|twister|mobile-landing-image-data/.test(s.textContent || "")) s.remove();
       });
       d.querySelectorAll("style,svg,noscript,iframe,link,video,canvas").forEach(function(n) { n.remove(); });
+      if (vid && vid.video_url) {
+        var vt = document.createElement("script");
+        vt.id = "wcalx-video";
+        vt.type = "application/json";
+        vt.textContent = JSON.stringify(vid).replace(/<\//g, "<\\/");
+        (d.querySelector("head") || d).appendChild(vt);
+      }
       var html = d.outerHTML
         .replace(/ (?:data-csa|data-a-popover|data-a-dynamic-image|data-action|data-thumb|data-ux|data-feature|data-dp|data-card)[a-z0-9-]*="[^"]*"/g, "")
         .replace(/<!--[\s\S]*?-->/g, "");
@@ -47,7 +108,8 @@ object CaptureScript {
           if (b) { try { b.click(); } catch (err) {} }
         }
         setTimeout(function() {
-          finishRaw({ source: "amazon", url: location.href, html: amzSlim() });
+          var vid = findVideo(true);
+          finishRaw({ source: "amazon", url: location.href, html: amzSlim(vid) });
         }, 1600);
       }, 1000);
     }, 1000);
@@ -779,6 +841,7 @@ object CaptureScript {
       }
     }
 
+    var vid = findVideo(false);
     return {
       source: "aliexpress",
       item_id: itemId,
@@ -792,6 +855,8 @@ object CaptureScript {
       images: images.slice(0, 20),
       specifics: specs,
       description_html: getDescHtml(),
+      video_url: vid.video_url,
+      video_poster: vid.video_poster,
       variations: { attributes: attrs, items: items, selected: selected }
     };
   }
@@ -814,6 +879,8 @@ object CaptureScript {
       images: imgs.slice(0, 20),
       specifics: specs,
       description_html: desc || "",
+      video_url: a.video_url || b.video_url || "",
+      video_poster: a.video_poster || b.video_poster || "",
       variations: vars || { attributes: {}, items: [], selected: {} }
     };
   }
