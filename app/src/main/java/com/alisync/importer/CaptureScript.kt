@@ -766,15 +766,25 @@ object CaptureScript {
     if (!cat.length && ld.breadcrumbs.length) cat = ld.breadcrumbs.slice();
 
     var store = clean((rp.sellerComponent && rp.sellerComponent.storeName) || (rp.storeModule && rp.storeModule.storeName) || (document.querySelector('[class*="store-detail--storeName"], [class*="store-info--name"], [class*="storeName"], a[href*="showcredential.htm"]') || {}).textContent || "");
-    var brand = specs["Brand Name"] || specs["Brand"] || (ldProd.brand && (ldProd.brand.name || ldProd.brand)) || "";
-    brand = clean(brand);
-    if (!brand && store) {
-      var bm = store.match(/^([A-Za-z0-9][A-Za-z0-9&\- ]{1,24}?)\s+(?:Official\s+)?Store${'$'}/i);
-      if (bm) brand = bm[1];
+    var descHtml = getDescHtml();
+    var cleanBrand = function(raw) {
+      var n = clean(String(raw || "").replace(/\s+(?:choice|plus)${'$'}/i, ""));
+      if (!n || n.length < 2 || n.length > 50) return "";
+      if (/^(?:sold\s+by\b|shop\s*\d+|store\s*\d+|seller\b)/i.test(n)) return "";
+      if (/\b(?:sold\s+by|official\s+store|factory\s+store|global\s+store|flagship\s+store|store|shop|outlet|mall|seller|trading|wholesale|dropship|supplier|aliexpress|amazon)\b/i.test(n)) return "";
+      if (/^(?:none|n\/a|na|other|others|no\s*brand|unbranded|generic|unknown|oem|odm|not\s+applicable|does\s*n.?t\s+apply|no\s+name|null|brand)${'$'}/i.test(n)) return "";
+      if (/\bshop\d{4,}/i.test(n) || /^\d+${'$'}/.test(n)) return "";
+      return n;
+    };
+    var brand = cleanBrand(specs["Brand Name"] || specs["Brand"] || (ldProd.brand && (ldProd.brand.name || ldProd.brand)) || "");
+    if (!brand && descHtml) {
+      var dTxt = descHtml.replace(/<(?:br|\/p|\/div|\/li|\/tr|\/h\d|td|th)[^>]*>/gi, "|").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ");
+      var dm = dTxt.match(/(?:^|[|;\n\r\u2022])\s*brand(?:\s*name)?\s*[:\-]\s*([^|;\n\r\u2022,]{2,40})/i);
+      if (dm) brand = cleanBrand(dm[1]);
     }
     if (!brand && title) {
       var tm = title.match(/^([A-Z][A-Z0-9\-]{2,18})\s+/);
-      if (tm && !/^(NEW|HOT|USB|LED|LCD|DIY|OEM|PRO|MAX|MINI|FAST|FREE|MEN|WOMEN|KIDS)${'$'}/.test(tm[1])) brand = tm[1];
+      if (tm && !/^(NEW|HOT|USB|LED|LCD|DIY|OEM|PRO|MAX|MINI|FAST|FREE|MEN|WOMEN|KIDS|BEST|TOP|ORIGINAL|HIGH|SUPER)${'$'}/.test(tm[1])) brand = cleanBrand(tm[1]);
     }
 
     var attrs = {}, items = [], selected = {};
@@ -897,7 +907,7 @@ object CaptureScript {
       store_name: store,
       images: images.slice(0, 20),
       specifics: specs,
-      description_html: getDescHtml(),
+      description_html: descHtml,
       video_url: vid.video_url,
       video_poster: vid.video_poster,
       variations: { attributes: attrs, items: items, selected: selected }
