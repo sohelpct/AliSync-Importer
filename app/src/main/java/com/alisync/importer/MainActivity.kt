@@ -1,6 +1,9 @@
 package com.alisync.importer
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -30,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -177,6 +181,9 @@ class MainActivity : AppCompatActivity() {
         }
         btnRobot.setOnClickListener { showRobotDialog() }
         btnRobotStop.setOnClickListener { stopRobot("Robot stopped by user.") }
+        findViewById<ImageButton>(R.id.btnCopyUrl).setOnClickListener {
+            copyUrlToClipboard(webView.url, "page URL")
+        }
         findViewById<ImageButton>(R.id.btnRefresh).setOnClickListener { webView.reload() }
         findViewById<ImageButton>(R.id.btnSettings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -982,6 +989,34 @@ class MainActivity : AppCompatActivity() {
             low.contains("sec.aliexpress") || low.contains("/captcha")
     }
 
+    private fun isAliExpressSearchUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        if (!isAliExpressUrl(trimmed) || isAliExpressProductUrl(trimmed) || isCaptchaUrl(trimmed)) return false
+        val uri = Uri.parse(trimmed)
+        val path = uri.path.orEmpty().lowercase()
+        val query = uri.query.orEmpty()
+        if (path.contains("/login") || path.contains("/account") || path.contains("/cart") ||
+            path.contains("/shoppingcart") || path.contains("/order") || path.contains("/wishlist") ||
+            path.contains("/checkout") || path.contains("/p/trade")
+        ) {
+            return false
+        }
+        return path.length > 1 || query.isNotBlank()
+    }
+
+    private fun copyUrlToClipboard(rawUrl: String?, label: String = "URL") {
+        val url = rawUrl?.trim().orEmpty()
+        if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) {
+            Toast.makeText(this, "No valid HTTPS $label to copy.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, url))
+        Toast.makeText(this, "Copied $label to clipboard.", Toast.LENGTH_SHORT).show()
+    }
+
     private fun showRobotDialog() {
         if (robotActive) {
             AlertDialog.Builder(this)
@@ -996,6 +1031,10 @@ class MainActivity : AppCompatActivity() {
                 .show()
             return
         }
+
+        val currentUrl = webView.url?.trim().orEmpty()
+        val hasCurrentSearch = isAliExpressSearchUrl(currentUrl)
+        val initialUrl = if (hasCurrentSearch) currentUrl else prefs.robotSearchUrl
 
         val pad = dp(16)
         val container = LinearLayout(this).apply {
@@ -1019,12 +1058,63 @@ class MainActivity : AppCompatActivity() {
 
         addLabel("Filtered AliExpress search URL")
         val inputUrl = EditText(this).apply {
-            setText(prefs.robotSearchUrl)
+            setText(initialUrl)
             hint = "https://www.aliexpress.us/w/wholesale-..."
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             textSize = 13f
+            setSelection(text?.length ?: 0)
         }
         container.addView(inputUrl)
+
+        val txtUrlHint = TextView(this).apply {
+            text = if (hasCurrentSearch) {
+                "Auto-filled from the AliExpress search page you're viewing."
+            } else {
+                "Tip: search & filter on AliExpress first, then tap Bot to auto-fill."
+            }
+            textSize = 11f
+            setTextColor(ContextCompat.getColor(this@MainActivity, if (hasCurrentSearch) R.color.brand_orange else R.color.ink_secondary))
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        container.addView(txtUrlHint)
+
+        val urlActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(2))
+        }
+        val btnCopyBoxUrl = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Copy URL"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+        }
+        val btnUseCurrentUrl = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Use current page"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+            }
+        }
+        urlActionsRow.addView(btnCopyBoxUrl)
+        urlActionsRow.addView(btnUseCurrentUrl)
+        container.addView(urlActionsRow)
+
+        btnCopyBoxUrl.setOnClickListener {
+            copyUrlToClipboard(inputUrl.text.toString(), "search URL")
+        }
+        btnUseCurrentUrl.setOnClickListener {
+            val pageUrl = webView.url?.trim().orEmpty()
+            if (isAliExpressSearchUrl(pageUrl)) {
+                inputUrl.setText(pageUrl)
+                inputUrl.setSelection(pageUrl.length)
+                txtUrlHint.text = "Auto-filled from the AliExpress search page you're viewing."
+                txtUrlHint.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.brand_orange))
+                Toast.makeText(this, "Current search URL filled.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Open a filtered AliExpress search page first.", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         addLabel("Minimum sold count (skip brand-new listings below this)")
         val inputMinSold = EditText(this).apply {
@@ -1111,6 +1201,8 @@ class MainActivity : AppCompatActivity() {
                             inputMaxItems.setText(sel.optInt("max_items", 10).toString())
                             inputDelay.setText(sel.optInt("delay_sec", 15).toString())
                             cbFreebies.isChecked = sel.optBoolean("skip_freebies", true)
+                            txtUrlHint.text = "Loaded watchlist: ${sel.optString("name", "Search")}"
+                            txtUrlHint.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink_secondary))
                         }
                         .setNegativeButton("Cancel", null)
                         .show()

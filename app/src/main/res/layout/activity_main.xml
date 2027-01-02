@@ -26,8 +26,8 @@
 
             <ImageButton
                 android:id="@+id/btnBack"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Back"
                 android:src="@drawable/ic_back" />
@@ -38,8 +38,8 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:paddingStart="8dp"
-                android:paddingEnd="6dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="4dp"
                 android:singleLine="true"
                 android:text="AliExpress"
                 android:textColor="@color/ink_primary"
@@ -54,8 +54,8 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
-                android:paddingStart="9dp"
-                android:paddingEnd="9dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:text="@string/switch_to_amazon"
                 android:textColor="@color/brand_orange"
                 android:textSize="11sp"
@@ -71,8 +71,8 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
-                android:paddingStart="9dp"
-                android:paddingEnd="9dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:text="@string/robot"
                 android:textColor="@color/ink_primary"
                 android:textSize="11sp"
@@ -80,19 +80,33 @@
                 app:strokeColor="@color/border_subtle" />
 
             <ImageButton
+                android:id="@+id/btnCopyUrl"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Copy page URL"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_copy" />
+
+            <ImageButton
                 android:id="@+id/btnRefresh"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Refresh"
+                android:padding="5dp"
+                android:scaleType="fitCenter"
                 android:src="@drawable/ic_refresh" />
 
             <ImageButton
                 android:id="@+id/btnSettings"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Settings"
+                android:padding="5dp"
+                android:scaleType="fitCenter"
                 android:src="@drawable/ic_settings" />
         </LinearLayout>
 
