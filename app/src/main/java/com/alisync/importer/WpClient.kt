@@ -238,4 +238,37 @@ class WpClient(
             JSONArray()
         }
     }
+
+    fun saveRobotRule(
+        name: String,
+        url: String,
+        minSold: Int,
+        minRating: Float,
+        maxItems: Int,
+        delaySec: Int,
+        skipFreebies: Boolean
+    ): ApiResult {
+        return try {
+            val body = JSONObject()
+                .put("name", name)
+                .put("url", url)
+                .put("min_sold", minSold)
+                .put("min_rating", minRating.toDouble())
+                .put("max_items", maxItems)
+                .put("delay_sec", delaySec)
+                .put("skip_freebies", skipFreebies)
+                .put("enabled", true)
+            val (code, raw) = request("POST", "/wp-json/wcalx/v1/robot-rules", body, 25000)
+            val json = parseJsonOrNull(raw)
+            if (code in 200..299 && json != null && json.optBoolean("ok", true)) {
+                ApiResult(true, json.optString("message", "Saved to WordPress watchlist."))
+            } else {
+                val msg = json?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: "Could not save watchlist (HTTP $code)."
+                ApiResult(false, msg)
+            }
+        } catch (e: Exception) {
+            ApiResult(false, e.message ?: "Could not save watchlist.")
+        }
+    }
 }

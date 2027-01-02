@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -986,20 +987,24 @@ class MainActivity : AppCompatActivity() {
         if (url.isNullOrBlank()) return false
         val low = url.lowercase()
         return low.contains("/punish") || low.contains("baxia") || low.contains("_____tmd_____") ||
-            low.contains("sec.aliexpress") || low.contains("/captcha")
+            low.contains("sec.aliexpress") || low.contains("/errors/validatecaptcha") || low.contains("/captcha")
     }
 
-    private fun isAliExpressSearchUrl(url: String?): Boolean {
+    private fun isSupportedStoreUrl(url: String?): Boolean =
+        isAliExpressUrl(url) || isAmazonUrl(url)
+
+    private fun isRobotSearchUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val trimmed = url.trim()
         if (!trimmed.startsWith("https://", ignoreCase = true)) return false
-        if (!isAliExpressUrl(trimmed) || isAliExpressProductUrl(trimmed) || isCaptchaUrl(trimmed)) return false
+        if (!isSupportedStoreUrl(trimmed) || isProductUrl(trimmed) || isCaptchaUrl(trimmed)) return false
         val uri = Uri.parse(trimmed)
         val path = uri.path.orEmpty().lowercase()
         val query = uri.query.orEmpty()
         if (path.contains("/login") || path.contains("/account") || path.contains("/cart") ||
             path.contains("/shoppingcart") || path.contains("/order") || path.contains("/wishlist") ||
-            path.contains("/checkout") || path.contains("/p/trade")
+            path.contains("/checkout") || path.contains("/p/trade") ||
+            path.startsWith("/ap/") || path.startsWith("/gp/cart") || path.startsWith("/gp/css") || path.startsWith("/gp/buy")
         ) {
             return false
         }
@@ -1015,6 +1020,29 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText(label, url))
         Toast.makeText(this, "Copied $label to clipboard.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun extractSearchTitle(rawUrl: String?): String {
+        val url = rawUrl?.trim().orEmpty()
+        if (url.isBlank()) return ""
+        return try {
+            val uri = Uri.parse(url)
+            val q = (uri.getQueryParameter("k") ?: uri.getQueryParameter("SearchText") ?: uri.getQueryParameter("keywords") ?: "").trim()
+            val raw = if (q.isNotBlank()) {
+                q.replace("+", " ")
+            } else {
+                val path = uri.path.orEmpty()
+                val match = Regex("/(?:w/)?wholesale-?([^/?#]+?)\\.html", RegexOption.IGNORE_CASE).find(path)
+                match?.groupValues?.getOrNull(1)?.replace("-", " ").orEmpty()
+            }
+            val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+            if (cleaned.isBlank()) ""
+            else cleaned.split(" ").joinToString(" ") { part ->
+                part.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+            }.take(60)
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun showRobotDialog() {
@@ -1033,8 +1061,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val currentUrl = webView.url?.trim().orEmpty()
-        val hasCurrentSearch = isAliExpressSearchUrl(currentUrl)
+        val hasCurrentSearch = isRobotSearchUrl(currentUrl)
         val initialUrl = if (hasCurrentSearch) currentUrl else prefs.robotSearchUrl
+        val initialTitle = if (hasCurrentSearch) extractSearchTitle(currentUrl) else ""
 
         val pad = dp(16)
         val container = LinearLayout(this).apply {
@@ -1056,10 +1085,21 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
-        addLabel("Filtered AliExpress search URL")
+        addLabel("Watchlist title (for saving to WordPress)")
+        val inputTitle = EditText(this).apply {
+            setText(initialTitle)
+            hint = "e.g. Travel Pillow"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            textSize = 13f
+            maxLines = 1
+            setSelection(text?.length ?: 0)
+        }
+        container.addView(inputTitle)
+
+        addLabel("Filtered AliExpress or Amazon search URL")
         val inputUrl = EditText(this).apply {
             setText(initialUrl)
-            hint = "https://www.aliexpress.us/w/wholesale-..."
+            hint = "https://www.aliexpress.us/w/... or https://www.amazon.com/s?k=..."
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             textSize = 13f
             setSelection(text?.length ?: 0)
@@ -1068,9 +1108,10 @@ class MainActivity : AppCompatActivity() {
 
         val txtUrlHint = TextView(this).apply {
             text = if (hasCurrentSearch) {
-                "Auto-filled from the AliExpress search page you're viewing."
+                val store = if (isAmazonUrl(currentUrl)) "Amazon" else "AliExpress"
+                "Auto-filled from the $store search page you're viewing."
             } else {
-                "Tip: search & filter on AliExpress first, then tap Bot to auto-fill."
+                "Tip: paste an AliExpress or Amazon link, or search & filter first then tap Bot."
             }
             textSize = 11f
             setTextColor(ContextCompat.getColor(this@MainActivity, if (hasCurrentSearch) R.color.brand_orange else R.color.ink_secondary))
@@ -1082,37 +1123,63 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(2))
         }
-        val btnCopyBoxUrl = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Copy URL"
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(4)
+        fun makeRowBtn(label: String, weight: Float, marginStartDp: Int, marginEndDp: Int): MaterialButton {
+            return MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = label
+                textSize = 11f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                minWidth = 0
+                minimumWidth = 0
+                insetTop = 0
+                insetBottom = 0
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), weight).apply {
+                    marginStart = dp(marginStartDp)
+                    marginEnd = dp(marginEndDp)
+                }
             }
         }
-        val btnUseCurrentUrl = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Use current page"
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(4)
-            }
-        }
-        urlActionsRow.addView(btnCopyBoxUrl)
+        val btnPasteUrl = makeRowBtn("Paste", 0.9f, 0, 3)
+        val btnSaveRule = makeRowBtn("Save", 0.9f, 3, 3)
+        val btnUseCurrentUrl = makeRowBtn("Current Page", 1.25f, 3, 0)
+        urlActionsRow.addView(btnPasteUrl)
+        urlActionsRow.addView(btnSaveRule)
         urlActionsRow.addView(btnUseCurrentUrl)
         container.addView(urlActionsRow)
 
-        btnCopyBoxUrl.setOnClickListener {
-            copyUrlToClipboard(inputUrl.text.toString(), "search URL")
+        btnPasteUrl.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val pasted = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            if (pasted.isBlank() || !pasted.startsWith("https://", ignoreCase = true) || !isSupportedStoreUrl(pasted) || isCaptchaUrl(pasted)) {
+                Toast.makeText(this, "Only HTTPS AliExpress or Amazon links can be pasted.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val store = if (isAmazonUrl(pasted)) "Amazon" else "AliExpress"
+            inputUrl.setText(pasted)
+            inputUrl.setSelection(pasted.length)
+            if (inputTitle.text.toString().trim().isBlank()) {
+                val suggested = extractSearchTitle(pasted)
+                if (suggested.isNotBlank()) inputTitle.setText(suggested)
+            }
+            txtUrlHint.text = "Pasted $store link."
+            txtUrlHint.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.brand_orange))
+            Toast.makeText(this, "$store URL pasted.", Toast.LENGTH_SHORT).show()
         }
+
         btnUseCurrentUrl.setOnClickListener {
             val pageUrl = webView.url?.trim().orEmpty()
-            if (isAliExpressSearchUrl(pageUrl)) {
+            if (isRobotSearchUrl(pageUrl)) {
+                val store = if (isAmazonUrl(pageUrl)) "Amazon" else "AliExpress"
                 inputUrl.setText(pageUrl)
                 inputUrl.setSelection(pageUrl.length)
-                txtUrlHint.text = "Auto-filled from the AliExpress search page you're viewing."
+                val suggested = extractSearchTitle(pageUrl)
+                if (suggested.isNotBlank()) inputTitle.setText(suggested)
+                txtUrlHint.text = "Auto-filled from the $store search page you're viewing."
                 txtUrlHint.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.brand_orange))
                 Toast.makeText(this, "Current search URL filled.", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(this, "Open a filtered AliExpress search page first.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Open a filtered AliExpress or Amazon search page first.", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1157,11 +1224,56 @@ class MainActivity : AppCompatActivity() {
         container.addView(cbFreebies)
 
         container.addView(TextView(this).apply {
-            text = "Uses your real AliExpress session, keeps the screen awake, skips duplicates already in WooCommerce, and auto-pauses if verification appears."
+            text = "Uses your real AliExpress or Amazon session, keeps the screen awake, skips duplicates already in WooCommerce, and auto-pauses if verification appears."
             textSize = 11f
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink_secondary))
             setPadding(0, dp(6), 0, 0)
         })
+
+        btnSaveRule.setOnClickListener {
+            val url = inputUrl.text.toString().trim()
+            if (!url.startsWith("https://", ignoreCase = true) || !isSupportedStoreUrl(url) || isCaptchaUrl(url)) {
+                Toast.makeText(this, "Enter a valid HTTPS AliExpress or Amazon search URL first.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!prefs.isConfigured()) {
+                Toast.makeText(this, "Connect your WordPress store in Settings first.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val title = inputTitle.text.toString().trim().ifBlank { extractSearchTitle(url).ifBlank { "Saved Mobile Search" } }
+            val minSold = (inputMinSold.text.toString().trim().toIntOrNull() ?: 1000).coerceAtLeast(0)
+            val minRating = (inputMinRating.text.toString().trim().toFloatOrNull() ?: 4.0f).coerceIn(0f, 5f)
+            val maxItems = (inputMaxItems.text.toString().trim().toIntOrNull() ?: 10).coerceIn(1, 50)
+            val delaySec = (inputDelay.text.toString().trim().toIntOrNull() ?: 15).coerceIn(8, 120)
+            val skipFreebies = cbFreebies.isChecked
+
+            inputTitle.setText(title)
+            prefs.robotSearchUrl = url
+            prefs.robotMinSold = minSold
+            prefs.robotMinRating = minRating
+            prefs.robotMaxItems = maxItems
+            prefs.robotDelaySec = delaySec
+            prefs.robotSkipFreebies = skipFreebies
+
+            btnSaveRule.isEnabled = false
+            btnSaveRule.text = "Saving..."
+            val site = prefs.siteUrl
+            val user = prefs.username
+            val pass = prefs.appPassword
+            executor.execute {
+                val res = WpClient(site, user, pass).saveRobotRule(
+                    title, url, minSold, minRating, maxItems, delaySec, skipFreebies
+                )
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnSaveRule.isEnabled = true
+                    btnSaveRule.text = "Save"
+                    txtUrlHint.text = res.message
+                    txtUrlHint.setTextColor(ContextCompat.getColor(this@MainActivity, if (res.ok) R.color.brand_orange else R.color.ink_secondary))
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
 
         btnLoadWp.setOnClickListener {
             if (!prefs.isConfigured()) {
@@ -1195,6 +1307,7 @@ class MainActivity : AppCompatActivity() {
                         .setTitle("Choose WordPress watchlist")
                         .setItems(labels) { _, which ->
                             val sel = active[which]
+                            inputTitle.setText(sel.optString("name", ""))
                             inputUrl.setText(sel.optString("url"))
                             inputMinSold.setText(sel.optInt("min_sold", 1000).toString())
                             inputMinRating.setText(sel.optDouble("min_rating", 4.0).toString())
@@ -1212,7 +1325,7 @@ class MainActivity : AppCompatActivity() {
 
         val scroll = ScrollView(this).apply { addView(container) }
         AlertDialog.Builder(this)
-            .setTitle("AliExpress Auto-Import Robot")
+            .setTitle("AliExpress & Amazon Auto-Import Robot")
             .setView(scroll)
             .setPositiveButton("Start Robot") { _, _ ->
                 val url = inputUrl.text.toString().trim()
@@ -1227,8 +1340,8 @@ class MainActivity : AppCompatActivity() {
                     startActivity(Intent(this, SettingsActivity::class.java))
                     return@setPositiveButton
                 }
-                if (!url.startsWith("https://", ignoreCase = true) || !isAliExpressUrl(url)) {
-                    showStatus("Enter a valid HTTPS AliExpress search URL.", isError = true, editUrl = "")
+                if (!url.startsWith("https://", ignoreCase = true) || !isSupportedStoreUrl(url)) {
+                    showStatus("Enter a valid HTTPS AliExpress or Amazon search URL.", isError = true, editUrl = "")
                     return@setPositiveButton
                 }
 
@@ -1274,7 +1387,8 @@ class MainActivity : AppCompatActivity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         btnRobot.text = "Bot*"
-        updateRobotHud("Robot scanning AliExpress search page (min $minSold+ sold)...")
+        val storeLabel = if (isAmazonUrl(searchUrl)) "Amazon" else "AliExpress"
+        updateRobotHud("Robot scanning $storeLabel search page (min $minSold+ sold)...")
         statusCard.visibility = View.GONE
         webView.stopLoading()
         webView.loadUrl(searchUrl)
@@ -1294,7 +1408,7 @@ class MainActivity : AppCompatActivity() {
             pauseRobotForCaptcha("Verification URL detected")
             return
         }
-        if (robotPhase == "scanning" && isAliExpressUrl(url) && !isAliExpressProductUrl(url)) {
+        if (robotPhase == "scanning" && isRobotSearchUrl(url)) {
             if (!robotScanInjected.compareAndSet(false, true)) return
             updateRobotHud("Scrolling search cards to read sales & ratings...")
             mainHandler.postDelayed({
@@ -1302,7 +1416,7 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(CaptureScript.ROBOT_EXTRACT_JS, null)
                 }
             }, 3200L)
-        } else if (robotPhase == "importing" && isAliExpressProductUrl(url)) {
+        } else if (robotPhase == "importing" && isProductUrl(url)) {
             if (!robotProductTriggered.compareAndSet(false, true)) return
             updateRobotHud("Robot ${robotDone + 1}/$robotTotal · Capturing & importing draft...")
             mainHandler.postDelayed({

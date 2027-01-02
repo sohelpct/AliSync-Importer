@@ -1149,22 +1149,29 @@ object CaptureScript {
 (function(){
   try {
     var href = String(location.href || "");
+    var host = String(location.hostname || "").toLowerCase();
+    var isAmz = /(^|\.)amazon\.(com|ca|com\.mx|com\.br|co\.uk|de|fr|it|es|nl|se|pl|be|ie|co\.za|in|co\.jp|com\.au|sg|ae|sa|eg|com\.tr|cn)${'$'}/i.test(host);
     var bodyText = "";
     try { bodyText = String((document.body && document.body.innerText) || "").slice(0, 4000); } catch (e) {}
-    var isCaptcha = /\/punish|baxia|_____tmd_____|sec\.aliexpress|\/captcha/i.test(href) ||
-      /slide to verify|verify you are human|unusual traffic|security verification|robot check|please slide/i.test(bodyText);
+    var isCaptcha = /\/punish|baxia|_____tmd_____|sec\.aliexpress|\/errors\/validatecaptcha|\/captcha/i.test(href) ||
+      /slide to verify|verify you are human|unusual traffic|security verification|robot check|please slide|enter the characters you see below|not a robot|continue shopping/i.test(bodyText);
     if (isCaptcha) {
       if (window.AndroidBridge && window.AndroidBridge.onRobotCaptcha) {
-        window.AndroidBridge.onRobotCaptcha("AliExpress verification page detected");
+        window.AndroidBridge.onRobotCaptcha((isAmz ? "Amazon" : "AliExpress") + " verification page detected");
       }
       return;
     }
 
-    function parseSoldCount(txt) {
+    function parseSoldCount(txt, amzMode) {
       var s = String(txt || "");
-      var m = s.match(/([0-9][0-9.,]*)\s*([kKmM])?\s*\+?\s*(?:sold|orders?)/i);
-      if (!m) {
-        m = s.match(/(?:sold|orders?)\s*:?\s*([0-9][0-9.,]*)\s*([kKmM])?\s*\+?/i);
+      var m = null;
+      if (amzMode) {
+        m = s.match(/([0-9][0-9.,]*)\s*([kKmM])?\s*\+?\s*bought\s+in\s+past\s+month/i);
+      } else {
+        m = s.match(/([0-9][0-9.,]*)\s*([kKmM])?\s*\+?\s*(?:sold|orders?)/i);
+        if (!m) {
+          m = s.match(/(?:sold|orders?)\s*:?\s*([0-9][0-9.,]*)\s*([kKmM])?\s*\+?/i);
+        }
       }
       if (!m) return 0;
       var num = parseFloat(String(m[1]).replace(/,/g, ""));
@@ -1175,9 +1182,11 @@ object CaptureScript {
       return Math.round(num);
     }
 
-    function parseRating(txt) {
+    function parseRating(txt, amzMode) {
       var s = String(txt || "");
-      var m = s.match(/(?:\b|[^0-9.])([1-4]\.[0-9]|5\.0)\b(?:\s*\(\d+\))?/);
+      var m = amzMode
+        ? s.match(/([1-4]\.[0-9]|5\.0|5)\s*out\s+of\s+5\s+stars/i)
+        : s.match(/(?:\b|[^0-9.])([1-4]\.[0-9]|5\.0)\b(?:\s*\(\d+\))?/);
       if (!m) return 0;
       var r = parseFloat(m[1]);
       return (isFinite(r) && r >= 1.0 && r <= 5.0) ? r : 0;
@@ -1191,7 +1200,73 @@ object CaptureScript {
       return isFinite(p) ? p : 0;
     }
 
+    function extractAmazonCards() {
+      var nodes = document.querySelectorAll('[data-component-type="s-search-result"][data-asin]');
+      var byId = {};
+      var order = [];
+
+      for (var i = 0; i < nodes.length; i++) {
+        var card = nodes[i];
+        var asin = String(card.getAttribute("data-asin") || "").trim().toUpperCase();
+        if (!/^[A-Z0-9]{10}${'$'}/.test(asin) || byId[asin]) continue;
+
+        var text = String(card.innerText || "").replace(/\s+/g, " ").trim();
+        var soldCount = parseSoldCount(text, true);
+
+        var ratingText = "";
+        var ratingEl = card.querySelector('[aria-label*="out of 5 stars"]');
+        if (ratingEl) ratingText = String(ratingEl.getAttribute("aria-label") || "");
+        if (!ratingText) {
+          var revBlock = card.querySelector('[data-cy="reviews-block"]');
+          if (revBlock) ratingText = String(revBlock.innerText || "");
+        }
+        var rating = parseRating(ratingText || text, true);
+
+        var price = 0;
+        var csaPrice = card.querySelector('[data-csa-c-price-to-pay]');
+        if (csaPrice) {
+          var cv = parseFloat(String(csaPrice.getAttribute("data-csa-c-price-to-pay") || "").replace(/,/g, ""));
+          if (isFinite(cv) && cv > 0) price = cv;
+        }
+        if (!price) {
+          var priceEl = card.querySelector('[data-cy="price-recipe"] .a-price:not(.a-text-price) .a-offscreen,.a-price:not(.a-text-price) .a-offscreen');
+          if (priceEl) price = parsePrice(priceEl.textContent || priceEl.innerText || "");
+        }
+        var isFreebie = price > 0 && price <= 0.05;
+
+        var title = "";
+        var titleEl = card.querySelector('[data-cy="title-recipe"] h2,h2 span,h2');
+        if (titleEl) {
+          title = String(titleEl.innerText || titleEl.textContent || "").replace(/\s+/g, " ").trim();
+        }
+        if (!title) {
+          var img = card.querySelector("img.s-image[alt],img[alt]");
+          if (img) title = String(img.getAttribute("alt") || "").replace(/\s+/g, " ").trim();
+        }
+        if (!title) title = text.slice(0, 120);
+
+        var cleanHost = host || "www.amazon.com";
+        var cleanUrl = "https://" + cleanHost + "/dp/" + asin;
+
+        byId[asin] = {
+          item_id: asin,
+          url: cleanUrl,
+          title: title.slice(0, 140),
+          sold_count: soldCount,
+          rating: rating,
+          price: price,
+          is_freebie: isFreebie
+        };
+        order.push(asin);
+      }
+
+      var cards = [];
+      for (var k = 0; k < order.length; k++) cards.push(byId[order[k]]);
+      return cards;
+    }
+
     function extractAllCards() {
+      if (isAmz) return extractAmazonCards();
       var links = document.querySelectorAll('a[href*="/item/"]');
       var byId = {};
       var order = [];
@@ -1230,8 +1305,8 @@ object CaptureScript {
         }
 
         var text = String((card && card.innerText) || a.innerText || "").replace(/\s+/g, " ").trim();
-        var soldCount = parseSoldCount(text);
-        var rating = parseRating(text);
+        var soldCount = parseSoldCount(text, false);
+        var rating = parseRating(text, false);
         var price = parsePrice(text);
         var isFreebie = /free\s+with\s+any\s+purchase/i.test(text) ||
           (/free\s+gift/i.test(text) && (price <= 0.05 || /\${'$'}0\.0[01]\b/.test(text))) ||
@@ -1248,10 +1323,10 @@ object CaptureScript {
         }
         if (!title) title = text.slice(0, 120);
 
-        var host = location.hostname || "www.aliexpress.us";
-        if (host.indexOf("m.") === 0) host = "www." + host.slice(2);
-        else if (host.indexOf("www.") !== 0 && /aliexpress\./i.test(host)) host = "www." + host;
-        var cleanUrl = "https://" + host + "/item/" + itemId + ".html";
+        var alxHost = location.hostname || "www.aliexpress.us";
+        if (alxHost.indexOf("m.") === 0) alxHost = "www." + alxHost.slice(2);
+        else if (alxHost.indexOf("www.") !== 0 && /aliexpress\./i.test(alxHost)) alxHost = "www." + alxHost;
+        var cleanUrl = "https://" + alxHost + "/item/" + itemId + ".html";
 
         byId[itemId] = {
           item_id: itemId,
