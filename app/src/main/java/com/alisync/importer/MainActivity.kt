@@ -8,8 +8,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -20,9 +22,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -38,8 +44,10 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.ArrayDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,11 +56,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var txtTitle: TextView
     private lateinit var btnStoreSwitch: MaterialButton
+    private lateinit var btnRobot: MaterialButton
     private lateinit var progressBar: ProgressBar
     private lateinit var fabImport: ExtendedFloatingActionButton
     private lateinit var statusCard: MaterialCardView
     private lateinit var txtStatus: TextView
     private lateinit var btnOpenDraft: MaterialButton
+    private lateinit var robotCard: MaterialCardView
+    private lateinit var txtRobotStatus: TextView
+    private lateinit var btnRobotStop: MaterialButton
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -75,6 +87,31 @@ class MainActivity : AppCompatActivity() {
     private var lastEditUrl = ""
     @Volatile
     private var lastPageTitle = ""
+
+    // Auto-Import Robot state
+    @Volatile
+    private var robotActive = false
+    @Volatile
+    private var robotPhase = "idle" // idle | scanning | importing | waiting | paused
+    private val robotQueue = ArrayDeque<String>()
+    private val robotScanInjected = AtomicBoolean(false)
+    private val robotProductTriggered = AtomicBoolean(false)
+    private var robotTotal = 0
+    private var robotDone = 0
+    private var robotImported = 0
+    private var robotSkippedDup = 0
+    private var robotSkippedFilter = 0
+    private var robotErrors = 0
+    private var robotCfgSearchUrl = ""
+    private var robotCfgMinSold = 1000
+    private var robotCfgMinRating = 4.0f
+    private var robotCfgMaxItems = 10
+    private var robotCfgDelaySec = 15
+    private var robotCfgSkipFreebies = true
+    private var robotNextRunnable: Runnable? = null
+    private var robotCountdownRunnable: Runnable? = null
+    private var robotScanTimeoutRunnable: Runnable? = null
+    private var robotCountdownRemaining = 0
 
     private val mobileUserAgent =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
@@ -108,11 +145,15 @@ class MainActivity : AppCompatActivity() {
         webView = findViewById(R.id.webView)
         txtTitle = findViewById(R.id.txtTitle)
         btnStoreSwitch = findViewById(R.id.btnStoreSwitch)
+        btnRobot = findViewById(R.id.btnRobot)
         progressBar = findViewById(R.id.progressBar)
         fabImport = findViewById(R.id.fabImport)
         statusCard = findViewById(R.id.statusCard)
         txtStatus = findViewById(R.id.txtStatus)
         btnOpenDraft = findViewById(R.id.btnOpenDraft)
+        robotCard = findViewById(R.id.robotCard)
+        txtRobotStatus = findViewById(R.id.txtRobotStatus)
+        btnRobotStop = findViewById(R.id.btnRobotStop)
 
         applySystemBarInsets(mainContent, topBar)
 
@@ -120,6 +161,7 @@ class MainActivity : AppCompatActivity() {
             if (webView.canGoBack()) webView.goBack() else finish()
         }
         btnStoreSwitch.setOnClickListener {
+            if (robotActive) stopRobot("Robot stopped (switched store).")
             statusCard.visibility = View.GONE
             webView.stopLoading()
             CookieManager.getInstance().flush()
@@ -133,6 +175,8 @@ class MainActivity : AppCompatActivity() {
                 txtTitle.text = "Amazon"
             }
         }
+        btnRobot.setOnClickListener { showRobotDialog() }
+        btnRobotStop.setOnClickListener { stopRobot("Robot stopped by user.") }
         findViewById<ImageButton>(R.id.btnRefresh).setOnClickListener { webView.reload() }
         findViewById<ImageButton>(R.id.btnSettings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -285,6 +329,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 updateFabVisibility(url)
+                onRobotPageFinished(view, url)
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -396,6 +441,12 @@ class MainActivity : AppCompatActivity() {
                 lp.marginStart = dp(12) + bars.left
                 lp.marginEnd = dp(12) + bars.right
                 statusCard.layoutParams = lp
+            }
+            (robotCard.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.topMargin = baseTopBarHeight + bars.top + dp(8)
+                lp.marginStart = dp(12) + bars.left
+                lp.marginEnd = dp(12) + bars.right
+                robotCard.layoutParams = lp
             }
             windowInsets
         }
@@ -869,6 +920,16 @@ class MainActivity : AppCompatActivity() {
                 maybeSubmitMergedImport()
             }
         }
+
+        @JavascriptInterface
+        fun onRobotCards(rawJson: String) {
+            handleRobotCards(rawJson)
+        }
+
+        @JavascriptInterface
+        fun onRobotCaptcha(reason: String) {
+            pauseRobotForCaptcha(reason)
+        }
     }
 
     private inner class DesktopBridge {
@@ -899,7 +960,429 @@ class MainActivity : AppCompatActivity() {
             fabImport.text = getString(R.string.import_draft)
             updateFabVisibility(webView.url)
             showStatus(message, isError = isError, editUrl = editUrl)
+
+            if (robotActive && robotPhase == "importing") {
+                robotDone++
+                when {
+                    isError -> robotErrors++
+                    message.contains("Already imported", ignoreCase = true) -> robotSkippedDup++
+                    else -> robotImported++
+                }
+                scheduleNextRobotItem()
+            }
         }
+    }
+
+    /* ---------------------------------------------------- Auto-Import Robot */
+
+    private fun isCaptchaUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val low = url.lowercase()
+        return low.contains("/punish") || low.contains("baxia") || low.contains("_____tmd_____") ||
+            low.contains("sec.aliexpress") || low.contains("/captcha")
+    }
+
+    private fun showRobotDialog() {
+        if (robotActive) {
+            AlertDialog.Builder(this)
+                .setTitle("Auto Robot is running")
+                .setMessage(
+                    "Progress: $robotDone / $robotTotal processed\n" +
+                        "Imported: $robotImported · Duplicates skipped: $robotSkippedDup\n" +
+                        "Filtered out: $robotSkippedFilter · Errors: $robotErrors"
+                )
+                .setPositiveButton("Keep running", null)
+                .setNegativeButton("Stop Robot") { _, _ -> stopRobot("Robot stopped by user.") }
+                .show()
+            return
+        }
+
+        val pad = dp(16)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(10), pad, dp(4))
+        }
+
+        val btnLoadWp = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Load watchlist from WordPress"
+        }
+        container.addView(btnLoadWp)
+
+        fun addLabel(txt: String) {
+            container.addView(TextView(this).apply {
+                text = txt
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink_secondary))
+                setPadding(0, dp(10), 0, dp(2))
+            })
+        }
+
+        addLabel("Filtered AliExpress search URL")
+        val inputUrl = EditText(this).apply {
+            setText(prefs.robotSearchUrl)
+            hint = "https://www.aliexpress.us/w/wholesale-..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            textSize = 13f
+        }
+        container.addView(inputUrl)
+
+        addLabel("Minimum sold count (skip brand-new listings below this)")
+        val inputMinSold = EditText(this).apply {
+            setText(prefs.robotMinSold.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 13f
+        }
+        container.addView(inputMinSold)
+
+        addLabel("Minimum rating (0 = any, e.g. 4.0)")
+        val inputMinRating = EditText(this).apply {
+            setText(prefs.robotMinRating.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 13f
+        }
+        container.addView(inputMinRating)
+
+        addLabel("Max drafts per run (1–50)")
+        val inputMaxItems = EditText(this).apply {
+            setText(prefs.robotMaxItems.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 13f
+        }
+        container.addView(inputMaxItems)
+
+        addLabel("Delay between products in seconds (min 8)")
+        val inputDelay = EditText(this).apply {
+            setText(prefs.robotDelaySec.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 13f
+        }
+        container.addView(inputDelay)
+
+        val cbFreebies = CheckBox(this).apply {
+            text = "Skip FREE promo & \$0.00–\$0.01 listings"
+            isChecked = prefs.robotSkipFreebies
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        container.addView(cbFreebies)
+
+        container.addView(TextView(this).apply {
+            text = "Uses your real AliExpress session, keeps the screen awake, skips duplicates already in WooCommerce, and auto-pauses if verification appears."
+            textSize = 11f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink_secondary))
+            setPadding(0, dp(6), 0, 0)
+        })
+
+        btnLoadWp.setOnClickListener {
+            if (!prefs.isConfigured()) {
+                showStatus("Connect your WordPress store in Settings first to load watchlists.", isError = true, editUrl = "")
+                return@setOnClickListener
+            }
+            btnLoadWp.isEnabled = false
+            btnLoadWp.text = "Loading..."
+            val site = prefs.siteUrl
+            val user = prefs.username
+            val pass = prefs.appPassword
+            executor.execute {
+                val rules = WpClient(site, user, pass).getRobotRules()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnLoadWp.isEnabled = true
+                    btnLoadWp.text = "Load watchlist from WordPress"
+                    val active = ArrayList<JSONObject>()
+                    for (i in 0 until rules.length()) {
+                        val r = rules.optJSONObject(i) ?: continue
+                        if (r.optBoolean("enabled", true)) active.add(r)
+                    }
+                    if (active.isEmpty()) {
+                        showStatus("No active watchlists found. Add one in WordPress -> Woo Product Mgr -> Auto Robot.", isError = false, editUrl = "")
+                        return@runOnUiThread
+                    }
+                    val labels = active.map {
+                        "${it.optString("name", "Search")} (${it.optInt("min_sold", 0)}+ sold)"
+                    }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("Choose WordPress watchlist")
+                        .setItems(labels) { _, which ->
+                            val sel = active[which]
+                            inputUrl.setText(sel.optString("url"))
+                            inputMinSold.setText(sel.optInt("min_sold", 1000).toString())
+                            inputMinRating.setText(sel.optDouble("min_rating", 4.0).toString())
+                            inputMaxItems.setText(sel.optInt("max_items", 10).toString())
+                            inputDelay.setText(sel.optInt("delay_sec", 15).toString())
+                            cbFreebies.isChecked = sel.optBoolean("skip_freebies", true)
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+        }
+
+        val scroll = ScrollView(this).apply { addView(container) }
+        AlertDialog.Builder(this)
+            .setTitle("AliExpress Auto-Import Robot")
+            .setView(scroll)
+            .setPositiveButton("Start Robot") { _, _ ->
+                val url = inputUrl.text.toString().trim()
+                val minSold = inputMinSold.text.toString().trim().toIntOrNull() ?: 1000
+                val minRating = inputMinRating.text.toString().trim().toFloatOrNull() ?: 0f
+                val maxItems = (inputMaxItems.text.toString().trim().toIntOrNull() ?: 10).coerceIn(1, 50)
+                val delaySec = (inputDelay.text.toString().trim().toIntOrNull() ?: 15).coerceIn(8, 120)
+                val skipFreebies = cbFreebies.isChecked
+
+                if (!prefs.isConfigured()) {
+                    showStatus("Connect your WordPress store in Settings before starting the robot.", isError = true, editUrl = "")
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    return@setPositiveButton
+                }
+                if (!url.startsWith("https://", ignoreCase = true) || !isAliExpressUrl(url)) {
+                    showStatus("Enter a valid HTTPS AliExpress search URL.", isError = true, editUrl = "")
+                    return@setPositiveButton
+                }
+
+                prefs.robotSearchUrl = url
+                prefs.robotMinSold = minSold.coerceAtLeast(0)
+                prefs.robotMinRating = minRating.coerceIn(0f, 5f)
+                prefs.robotMaxItems = maxItems
+                prefs.robotDelaySec = delaySec
+                prefs.robotSkipFreebies = skipFreebies
+
+                startRobot(url, minSold.coerceAtLeast(0), minRating.coerceIn(0f, 5f), maxItems, delaySec, skipFreebies)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun startRobot(
+        searchUrl: String,
+        minSold: Int,
+        minRating: Float,
+        maxItems: Int,
+        delaySec: Int,
+        skipFreebies: Boolean
+    ) {
+        clearRobotTimers()
+        robotQueue.clear()
+        robotActive = true
+        robotPhase = "scanning"
+        robotScanInjected.set(false)
+        robotProductTriggered.set(false)
+        robotTotal = 0
+        robotDone = 0
+        robotImported = 0
+        robotSkippedDup = 0
+        robotSkippedFilter = 0
+        robotErrors = 0
+        robotCfgSearchUrl = searchUrl
+        robotCfgMinSold = minSold
+        robotCfgMinRating = minRating
+        robotCfgMaxItems = maxItems
+        robotCfgDelaySec = delaySec
+        robotCfgSkipFreebies = skipFreebies
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        btnRobot.text = "Bot*"
+        updateRobotHud("Robot scanning AliExpress search page (min $minSold+ sold)...")
+        statusCard.visibility = View.GONE
+        webView.stopLoading()
+        webView.loadUrl(searchUrl)
+
+        val scanTimeout = Runnable {
+            if (robotActive && robotPhase == "scanning") {
+                stopRobot("Robot timed out scanning search results. Check connection or solve any prompt and try again.")
+            }
+        }
+        robotScanTimeoutRunnable = scanTimeout
+        mainHandler.postDelayed(scanTimeout, 35000L)
+    }
+
+    private fun onRobotPageFinished(view: WebView?, url: String?) {
+        if (!robotActive || url.isNullOrBlank()) return
+        if (isCaptchaUrl(url)) {
+            pauseRobotForCaptcha("Verification URL detected")
+            return
+        }
+        if (robotPhase == "scanning" && isAliExpressUrl(url) && !isAliExpressProductUrl(url)) {
+            if (!robotScanInjected.compareAndSet(false, true)) return
+            updateRobotHud("Scrolling search cards to read sales & ratings...")
+            mainHandler.postDelayed({
+                if (robotActive && robotPhase == "scanning" && !isFinishing && !isDestroyed) {
+                    view?.evaluateJavascript(CaptureScript.ROBOT_EXTRACT_JS, null)
+                }
+            }, 3200L)
+        } else if (robotPhase == "importing" && isAliExpressProductUrl(url)) {
+            if (!robotProductTriggered.compareAndSet(false, true)) return
+            updateRobotHud("Robot ${robotDone + 1}/$robotTotal · Capturing & importing draft...")
+            mainHandler.postDelayed({
+                if (robotActive && robotPhase == "importing" && !isFinishing && !isDestroyed) {
+                    onImportClicked()
+                }
+            }, 3200L)
+        }
+    }
+
+    private fun handleRobotCards(rawJson: String) {
+        runOnUiThread {
+            if (!robotActive || robotPhase != "scanning" || isFinishing || isDestroyed) return@runOnUiThread
+            robotScanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            robotScanTimeoutRunnable = null
+
+            val parsed = try { JSONObject(rawJson) } catch (_: Exception) { null }
+            val cards = parsed?.optJSONArray("cards")
+            if (parsed == null || !parsed.optBoolean("ok", false) || cards == null || cards.length() == 0) {
+                stopRobot("Robot found 0 product cards on this page. Wait for results to load or check the URL.")
+                return@runOnUiThread
+            }
+
+            val candidates = ArrayList<Pair<String, String>>() // item_id to url
+            for (i in 0 until cards.length()) {
+                val c = cards.optJSONObject(i) ?: continue
+                val itemId = c.optString("item_id").trim()
+                val url = c.optString("url").trim()
+                val sold = c.optInt("sold_count", 0)
+                val rating = c.optDouble("rating", 0.0).toFloat()
+                val isFreebie = c.optBoolean("is_freebie", false)
+                if (itemId.isBlank() || !url.startsWith("https://", ignoreCase = true)) continue
+
+                if (robotCfgSkipFreebies && isFreebie) {
+                    robotSkippedFilter++
+                    continue
+                }
+                if (sold < robotCfgMinSold) {
+                    robotSkippedFilter++
+                    continue
+                }
+                if (robotCfgMinRating > 0f && rating > 0f && rating < robotCfgMinRating) {
+                    robotSkippedFilter++
+                    continue
+                }
+                candidates.add(itemId to url)
+            }
+
+            if (candidates.isEmpty()) {
+                stopRobot("Robot scanned ${cards.length()} item(s), but none matched your filters (min $robotCfgMinSold+ sold).")
+                return@runOnUiThread
+            }
+
+            updateRobotHud("Checking WooCommerce for already-imported duplicates...")
+
+            val site = prefs.siteUrl
+            val user = prefs.username
+            val pass = prefs.appPassword
+            executor.execute {
+                val existing = WpClient(site, user, pass).checkExisting(candidates.map { it.first })
+                runOnUiThread {
+                    if (!robotActive || isFinishing || isDestroyed) return@runOnUiThread
+                    robotQueue.clear()
+                    for ((itemId, url) in candidates) {
+                        if (existing.contains(itemId)) {
+                            robotSkippedDup++
+                            continue
+                        }
+                        if (robotQueue.size < robotCfgMaxItems) {
+                            robotQueue.addLast(url)
+                        }
+                    }
+                    robotTotal = robotQueue.size
+                    if (robotTotal == 0) {
+                        stopRobot("All ${candidates.size} qualifying item(s) are already in WooCommerce ($robotSkippedDup duplicates skipped).")
+                        return@runOnUiThread
+                    }
+                    openNextRobotProduct()
+                }
+            }
+        }
+    }
+
+    private fun openNextRobotProduct() {
+        if (!robotActive) return
+        val nextUrl = robotQueue.pollFirst()
+        if (nextUrl == null) {
+            finishRobotSummary()
+            return
+        }
+        robotPhase = "importing"
+        robotProductTriggered.set(false)
+        updateRobotHud("Robot ${robotDone + 1}/$robotTotal · Opening product page...")
+        webView.stopLoading()
+        webView.loadUrl(nextUrl)
+    }
+
+    private fun scheduleNextRobotItem() {
+        if (!robotActive) return
+        if (robotQueue.isEmpty()) {
+            finishRobotSummary()
+            return
+        }
+        robotPhase = "waiting"
+        val jitter = Random.nextInt(-3, 6)
+        val waitSec = (robotCfgDelaySec + jitter).coerceAtLeast(8)
+        robotCountdownRemaining = waitSec
+
+        val ticker = object : Runnable {
+            override fun run() {
+                if (!robotActive || robotPhase != "waiting") return
+                if (robotCountdownRemaining <= 0) {
+                    openNextRobotProduct()
+                    return
+                }
+                updateRobotHud("Robot $robotDone/$robotTotal done ($robotImported saved) · Next in ${robotCountdownRemaining}s...")
+                robotCountdownRemaining--
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+        robotCountdownRunnable = ticker
+        mainHandler.post(ticker)
+    }
+
+    private fun finishRobotSummary() {
+        val summary = "Robot finished: $robotImported draft(s) imported, $robotSkippedDup duplicate(s) skipped, $robotSkippedFilter filtered out, $robotErrors error(s)."
+        stopRobot(summary)
+    }
+
+    private fun pauseRobotForCaptcha(reason: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            clearRobotTimers()
+            robotActive = false
+            robotPhase = "paused"
+            btnRobot.text = getString(R.string.robot)
+            robotCard.visibility = View.GONE
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            showStatus(
+                "Robot paused: $reason. Complete verification on screen, then tap Bot to run again. (Saved $robotImported draft(s) so far.)",
+                isError = true,
+                editUrl = ""
+            )
+        }
+    }
+
+    private fun stopRobot(summaryMessage: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            clearRobotTimers()
+            robotActive = false
+            robotPhase = "idle"
+            robotQueue.clear()
+            btnRobot.text = getString(R.string.robot)
+            robotCard.visibility = View.GONE
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            showStatus(summaryMessage, isError = false, editUrl = "")
+        }
+    }
+
+    private fun clearRobotTimers() {
+        robotNextRunnable?.let { mainHandler.removeCallbacks(it) }
+        robotNextRunnable = null
+        robotCountdownRunnable?.let { mainHandler.removeCallbacks(it) }
+        robotCountdownRunnable = null
+        robotScanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        robotScanTimeoutRunnable = null
+    }
+
+    private fun updateRobotHud(message: String) {
+        txtRobotStatus.text = message
+        robotCard.visibility = View.VISIBLE
     }
 
     private fun showStatus(message: String, isError: Boolean, editUrl: String) {
@@ -916,6 +1399,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearRobotTimers()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         destroyDesktopWebView()
         executor.shutdownNow()
         webView.destroy()

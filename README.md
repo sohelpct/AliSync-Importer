@@ -1,8 +1,12 @@
-# AliSync Importer — Android Companion App (v2.0.0, build 15)
+# AliSync Importer — Android Companion App (v2.0.0, build 16)
 
 Browse **AliExpress** and **Amazon** right on your Android phone (switch stores anytime using the **AMZ / ALX** button in the top bar). Whenever you open a product page, the **Import Draft** button appears automatically. Tapping it captures gallery images, **variants & swatch prices** (Amazon automatically stays around 30 variants by dropping higher-priced colors/styles while preserving **all sizes**), full specifications, CDN-linked description images, and **external product gallery videos** (appended at the bottom of the draft description, then moved into **Extra Tabs -> Product Video** and removed from the description by AI), sends everything securely to **https://bloominggo.com**, saves it as a **WooCommerce Draft**, downloads gallery/variant images in chunks, and runs **Draft AI SEO v2.1.0**.
 
-Build 15 upgrades AliExpress & Amazon video detection (case-insensitive MP4 scan, `videoId` synthesis, `cloudfront.net` support, and bottom-of-description video handoff into the integrated **Extra Tabs -> Product Video** player) and pairs with **Woo Intermediate Product Manager**.
+Build 16 adds the **Auto-Import Robot (`Bot`)** for hands-free AliExpress importing using your real browser session (synced with **Woo Product Mgr -> Auto Robot**):
+- Load saved filtered AliExpress search URLs from WordPress or paste any filtered URL directly on the phone.
+- Filter by **minimum sold count** (e.g. `1000+` sold), **minimum rating**, **max drafts per run**, and **skip FREE promo / $0.00–$0.01 cards**.
+- Bulk-checks `/wp-json/wcalx/v1/check-existing` to skip already-imported products *before* opening them.
+- Keeps the screen awake during runs, paces requests naturally with a live countdown HUD, and auto-pauses cleanly if AliExpress shows verification/CAPTCHA.
 
 ## 1. Update WordPress plugin first
 Upload **woo-intermediate-product-manager-2.0.0.zip** in WordPress Admin -> Plugins -> Add New -> Upload Plugin, activate it, and deactivate the old standalone importer and BD Product Tabs plugins (all your data is preserved).
@@ -17,7 +21,7 @@ Upload **woo-intermediate-product-manager-2.0.0.zip** in WordPress Admin -> Plug
 ### Option A — No Android Studio needed (GitHub Actions, ~3 min)
 1. Upload all files from this ZIP to your **private** GitHub repository (make sure `.github/workflows/build-apk.yml` is included).
 2. Open the repository's **Actions** tab -> select **Build Android APK**.
-3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 15 from Releases).
+3. Once it turns green, download **AliSync-Importer-APK** and install `app-debug.apk` on your Android phone (or let the in-app updater pull build 16 from Releases).
 
 ### Option B — Android Studio
 1. Open this unzipped folder in Android Studio.

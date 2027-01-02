@@ -6,4 +6,6 @@
     <string name="importing">Importing...</string>
     <string name="switch_to_amazon">AMZ</string>
     <string name="switch_to_aliexpress">ALX</string>
+    <string name="robot">Bot</string>
+    <string name="robot_stop">Stop</string>
 </resources>

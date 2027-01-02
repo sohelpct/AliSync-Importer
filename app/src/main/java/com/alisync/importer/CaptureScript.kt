@@ -1144,4 +1144,165 @@ object CaptureScript {
   }, 600);
 })();
 """.trimIndent()
+
+    val ROBOT_EXTRACT_JS: String = """
+(function(){
+  try {
+    var href = String(location.href || "");
+    var bodyText = "";
+    try { bodyText = String((document.body && document.body.innerText) || "").slice(0, 4000); } catch (e) {}
+    var isCaptcha = /\/punish|baxia|_____tmd_____|sec\.aliexpress|\/captcha/i.test(href) ||
+      /slide to verify|verify you are human|unusual traffic|security verification|robot check|please slide/i.test(bodyText);
+    if (isCaptcha) {
+      if (window.AndroidBridge && window.AndroidBridge.onRobotCaptcha) {
+        window.AndroidBridge.onRobotCaptcha("AliExpress verification page detected");
+      }
+      return;
+    }
+
+    function parseSoldCount(txt) {
+      var s = String(txt || "");
+      var m = s.match(/([0-9][0-9.,]*)\s*([kKmM])?\s*\+?\s*(?:sold|orders?)/i);
+      if (!m) {
+        m = s.match(/(?:sold|orders?)\s*:?\s*([0-9][0-9.,]*)\s*([kKmM])?\s*\+?/i);
+      }
+      if (!m) return 0;
+      var num = parseFloat(String(m[1]).replace(/,/g, ""));
+      if (!isFinite(num) || num <= 0) return 0;
+      var suf = (m[2] || "").toLowerCase();
+      if (suf === "k") num *= 1000;
+      else if (suf === "m") num *= 1000000;
+      return Math.round(num);
+    }
+
+    function parseRating(txt) {
+      var s = String(txt || "");
+      var m = s.match(/(?:\b|[^0-9.])([1-4]\.[0-9]|5\.0)\b(?:\s*\(\d+\))?/);
+      if (!m) return 0;
+      var r = parseFloat(m[1]);
+      return (isFinite(r) && r >= 1.0 && r <= 5.0) ? r : 0;
+    }
+
+    function parsePrice(txt) {
+      var s = String(txt || "").replace(/,/g, "");
+      var m = s.match(/(?:US\s*\${'$'}|\${'$'}|USD\s*|£|€)\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
+      if (!m) return 0;
+      var p = parseFloat(m[1]);
+      return isFinite(p) ? p : 0;
+    }
+
+    function extractAllCards() {
+      var links = document.querySelectorAll('a[href*="/item/"]');
+      var byId = {};
+      var order = [];
+
+      for (var i = 0; i < links.length; i++) {
+        var a = links[i];
+        var rawHref = String(a.getAttribute("href") || a.href || "");
+        var idMatch = rawHref.match(/\/item\/(\d{6,20})/i);
+        if (!idMatch) continue;
+        var itemId = idMatch[1];
+        if (byId[itemId]) continue;
+
+        // Walk upward to the largest container that still holds ONLY this single item ID.
+        var card = a;
+        var cur = a.parentElement;
+        var depth = 0;
+        while (cur && cur !== document.body && depth < 7) {
+          var innerLinks = cur.querySelectorAll('a[href*="/item/"]');
+          var distinct = {};
+          var distinctCount = 0;
+          for (var j = 0; j < innerLinks.length; j++) {
+            var mh = String(innerLinks[j].getAttribute("href") || innerLinks[j].href || "").match(/\/item\/(\d{6,20})/i);
+            if (mh && !distinct[mh[1]]) {
+              distinct[mh[1]] = 1;
+              distinctCount++;
+              if (distinctCount > 1) break;
+            }
+          }
+          if (distinctCount === 1) {
+            card = cur;
+            cur = cur.parentElement;
+            depth++;
+          } else {
+            break;
+          }
+        }
+
+        var text = String((card && card.innerText) || a.innerText || "").replace(/\s+/g, " ").trim();
+        var soldCount = parseSoldCount(text);
+        var rating = parseRating(text);
+        var price = parsePrice(text);
+        var isFreebie = /free\s+with\s+any\s+purchase/i.test(text) ||
+          (/free\s+gift/i.test(text) && (price <= 0.05 || /\${'$'}0\.0[01]\b/.test(text))) ||
+          /\bUS\s*\${'$'}\s*0\.0[01]\b|\${'$'}\s*0\.0[01]\b/i.test(text);
+
+        var title = "";
+        var titleEl = card.querySelector("h1,h2,h3,[title],[class*='title']");
+        if (titleEl) {
+          title = String(titleEl.getAttribute("title") || titleEl.innerText || "").replace(/\s+/g, " ").trim();
+        }
+        if (!title) {
+          var img = card.querySelector("img[alt]");
+          if (img) title = String(img.getAttribute("alt") || "").replace(/\s+/g, " ").trim();
+        }
+        if (!title) title = text.slice(0, 120);
+
+        var host = location.hostname || "www.aliexpress.us";
+        if (host.indexOf("m.") === 0) host = "www." + host.slice(2);
+        else if (host.indexOf("www.") !== 0 && /aliexpress\./i.test(host)) host = "www." + host;
+        var cleanUrl = "https://" + host + "/item/" + itemId + ".html";
+
+        byId[itemId] = {
+          item_id: itemId,
+          url: cleanUrl,
+          title: title.slice(0, 140),
+          sold_count: soldCount,
+          rating: rating,
+          price: price,
+          is_freebie: isFreebie
+        };
+        order.push(itemId);
+      }
+
+      var cards = [];
+      for (var k = 0; k < order.length; k++) cards.push(byId[order[k]]);
+      return cards;
+    }
+
+    var scrollsDone = 0;
+    var maxScrolls = 4;
+    function stepScroll() {
+      scrollsDone++;
+      var h = Math.max(document.body ? document.body.scrollHeight : 0, 2400);
+      var target = Math.min(h, Math.round(h * (scrollsDone / maxScrolls)));
+      try { window.scrollTo(0, target); } catch (e) {}
+      if (scrollsDone < maxScrolls) {
+        setTimeout(stepScroll, 950);
+      } else {
+        setTimeout(function() {
+          try { window.scrollTo(0, 0); } catch (e) {}
+          var cards = extractAllCards();
+          if (window.AndroidBridge && window.AndroidBridge.onRobotCards) {
+            window.AndroidBridge.onRobotCards(JSON.stringify({
+              ok: true,
+              url: href,
+              cards: cards
+            }));
+          }
+        }, 900);
+      }
+    }
+    stepScroll();
+  } catch (err) {
+    if (window.AndroidBridge && window.AndroidBridge.onRobotCards) {
+      window.AndroidBridge.onRobotCards(JSON.stringify({
+        ok: false,
+        error: String(err && err.message ? err.message : err),
+        cards: []
+      }));
+    }
+  }
+})();
+""".trimIndent()
 }

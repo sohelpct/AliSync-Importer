@@ -1,6 +1,7 @@
 package com.alisync.importer
 
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -203,6 +204,38 @@ class WpClient(
             }
         } catch (e: Exception) {
             ApiResult(false, e.message ?: "AI request failed")
+        }
+    }
+
+    fun checkExisting(itemIds: List<String>): Set<String> {
+        if (itemIds.isEmpty()) return emptySet()
+        return try {
+            val arr = JSONArray()
+            itemIds.take(200).forEach { arr.put(it) }
+            val body = JSONObject().put("item_ids", arr)
+            val (code, raw) = request("POST", "/wp-json/wcalx/v1/check-existing", body, 25000)
+            val json = parseJsonOrNull(raw) ?: return emptySet()
+            if (code !in 200..299) return emptySet()
+            val found = json.optJSONArray("existing") ?: return emptySet()
+            val out = HashSet<String>()
+            for (i in 0 until found.length()) {
+                val id = found.optString(i).trim()
+                if (id.isNotBlank()) out.add(id)
+            }
+            out
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun getRobotRules(): JSONArray {
+        return try {
+            val (code, raw) = request("GET", "/wp-json/wcalx/v1/robot-rules", null, 25000)
+            val json = parseJsonOrNull(raw) ?: return JSONArray()
+            if (code !in 200..299) return JSONArray()
+            json.optJSONArray("rules") ?: JSONArray()
+        } catch (_: Exception) {
+            JSONArray()
         }
     }
 }

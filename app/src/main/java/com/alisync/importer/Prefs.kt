@@ -58,6 +58,33 @@ class Prefs(context: Context) {
         get() = prefs.getString("github_token", "")?.trim().orEmpty()
         set(value) = prefs.edit().putString("github_token", value.trim()).apply()
 
+    var robotSearchUrl: String
+        get() = prefs.getString(
+            "robot_search_url",
+            "https://www.aliexpress.us/w/wholesale-portable-fan.html?g=y&SearchText=portable+fan&sortType=total_tranpro_desc&selectedSwitches=filterCode%3A4StarRating&shpf_co=US"
+        )?.trim().orEmpty()
+        set(value) = prefs.edit().putString("robot_search_url", value.trim()).apply()
+
+    var robotMinSold: Int
+        get() = prefs.getInt("robot_min_sold", 1000).coerceAtLeast(0)
+        set(value) = prefs.edit().putInt("robot_min_sold", value.coerceAtLeast(0)).apply()
+
+    var robotMinRating: Float
+        get() = prefs.getFloat("robot_min_rating", 4.0f).coerceIn(0f, 5f)
+        set(value) = prefs.edit().putFloat("robot_min_rating", value.coerceIn(0f, 5f)).apply()
+
+    var robotMaxItems: Int
+        get() = prefs.getInt("robot_max_items", 10).coerceIn(1, 50)
+        set(value) = prefs.edit().putInt("robot_max_items", value.coerceIn(1, 50)).apply()
+
+    var robotDelaySec: Int
+        get() = prefs.getInt("robot_delay_sec", 15).coerceIn(8, 120)
+        set(value) = prefs.edit().putInt("robot_delay_sec", value.coerceIn(8, 120)).apply()
+
+    var robotSkipFreebies: Boolean
+        get() = prefs.getBoolean("robot_skip_freebies", true)
+        set(value) = prefs.edit().putBoolean("robot_skip_freebies", value).apply()
+
     fun isConfigured(): Boolean =
         siteUrl.startsWith("https://", ignoreCase = true) &&
             username.isNotBlank() &&
